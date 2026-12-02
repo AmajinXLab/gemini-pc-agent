@@ -91,14 +91,14 @@ From here you can toggle **Autostart Windows (ON/OFF)**, set **Access Scope** (`
 ## Verification Tests
 
 ```powershell
-.\.venv\Scripts\python.exe .\test_auth.py https://<your-host>.ts.net (Get-Content .\secret-token.txt -Raw).Trim()
-.\.venv\Scripts\python.exe .\test_tools.py (Get-Content .\public-url.txt -Raw).Trim()
-.\.venv\Scripts\python.exe .\test_guardrails.py
-.\.venv\Scripts\python.exe .\test_phase3.py
-.\.venv\Scripts\python.exe .\test_phase4.py
-.\.venv\Scripts\python.exe .\test_phase5.py
-.\.venv\Scripts\python.exe .\test_phase6a.py
-.\.venv\Scripts\python.exe .\test_phase6b.py
+.\.venv\Scripts\python.exe .\tests\test_auth.py https://<your-host>.ts.net (Get-Content .\secret-token.txt -Raw).Trim()
+.\.venv\Scripts\python.exe .\tests\test_tools.py (Get-Content .\public-url.txt -Raw).Trim()
+.\.venv\Scripts\python.exe .\tests\test_guardrails.py
+.\.venv\Scripts\python.exe .\tests\test_phase3.py
+.\.venv\Scripts\python.exe .\tests\test_phase4.py
+.\.venv\Scripts\python.exe .\tests\test_phase5.py
+.\.venv\Scripts\python.exe .\tests\test_phase6a.py
+.\.venv\Scripts\python.exe .\tests\test_phase6b.py
 ```
 
 ## Security Notice

@@ -15,10 +15,13 @@ from pathlib import Path
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
 import config as cfg
 import security
 
-BASE_DIR = Path(__file__).resolve().parent
 ADMIN_BASE = "http://127.0.0.1:8768"
 MCP_BASE = "http://127.0.0.1:8767"
 

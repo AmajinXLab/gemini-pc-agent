@@ -9,7 +9,7 @@ from pathlib import Path
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8767/mcp"
 
 
