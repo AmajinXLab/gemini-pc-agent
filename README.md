@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.jpg" alt="Gemini PC Agent Banner" width="100%" />
+</p>
+
 # Gemini Web → PC Agent (Windows)
 
 An **MCP (Model Context Protocol) server + offline-first Local Admin Dashboard** that lets **Gemini Web** (`gemini.google.com`) safely control your Windows PC: run shell commands, edit files, inspect Windows UI, automate browsers, manage Git repositories, and bridge external MCP servers — all protected by granular security guardrails.
