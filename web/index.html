@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,15 +10,15 @@
   <div id="loginView" class="login-wrap hidden">
     <div class="login-card">
       <h1>Gemini PC Agent</h1>
-      <p class="muted">Admin Dashboard Lokal (<code>127.0.0.1</code>)</p>
+      <p class="muted">Local Admin Dashboard (<code>127.0.0.1</code>)</p>
       <form id="loginForm">
         <label for="tokenInput">Admin Token (<code>admin-token.txt</code>)</label>
-        <input id="tokenInput" type="password" autocomplete="off" placeholder="Tempel token admin di sini..." required>
+        <input id="tokenInput" type="password" autocomplete="off" placeholder="Paste admin token here..." required>
         <div id="totpLoginWrap" class="hidden">
-          <label for="totpLoginInput">Kode TOTP (6 digit)</label>
+          <label for="totpLoginInput">TOTP Code (6 digits)</label>
           <input id="totpLoginInput" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456">
         </div>
-        <button type="submit" class="btn primary full">Masuk</button>
+        <button type="submit" class="btn primary full">Sign In</button>
       </form>
       <div id="loginError" class="error-text"></div>
     </div>
@@ -34,23 +34,23 @@
       <nav class="nav">
         <button class="nav-btn active" data-tab="dashboard">Dashboard</button>
         <button class="nav-btn" data-tab="approvals">
-          Approval <span id="aprNavBadge" class="pill-count hidden">0</span>
+          Approvals <span id="aprNavBadge" class="pill-count hidden">0</span>
         </button>
         <button class="nav-btn" data-tab="tools">Tools (54)</button>
-        <button class="nav-btn" data-tab="mcpext">MCP Eksternal</button>
-        <button class="nav-btn" data-tab="security">Keamanan &amp; Undo</button>
-        <button class="nav-btn" data-tab="gallery">Galeri &amp; Jobs</button>
-        <button class="nav-btn" data-tab="prompts">Prompt &amp; Memory</button>
-        <button class="nav-btn" data-tab="tasks">Tugas Terjadwal</button>
-        <button class="nav-btn" data-tab="settings">Pengaturan</button>
-        <button class="nav-btn" data-tab="audit">Aktivitas (Audit)</button>
-        <button class="nav-btn" data-tab="logs">Log Sistem</button>
+        <button class="nav-btn" data-tab="mcpext">External MCP</button>
+        <button class="nav-btn" data-tab="security">Security &amp; Undo</button>
+        <button class="nav-btn" data-tab="gallery">Gallery &amp; Jobs</button>
+        <button class="nav-btn" data-tab="prompts">Prompts &amp; Memory</button>
+        <button class="nav-btn" data-tab="tasks">Scheduled Tasks</button>
+        <button class="nav-btn" data-tab="settings">Settings</button>
+        <button class="nav-btn" data-tab="audit">Audit Log</button>
+        <button class="nav-btn" data-tab="logs">System Logs</button>
       </nav>
 
       <div class="sidebar-footer">
         <div class="sse-pill">
           <span id="sseDot" class="dot"></span>
-          <span id="sseLabel">Menghubungkan SSE...</span>
+          <span id="sseLabel">Connecting SSE...</span>
         </div>
         <button id="logoutBtn" class="btn ghost full">Logout</button>
       </div>
@@ -60,13 +60,13 @@
       <header class="topbar">
         <div>
           <h2 id="pageTitle">Dashboard</h2>
-          <div id="pageSub" class="muted">Status real-time &amp; kontrol agent</div>
+          <div id="pageSub" class="muted">Real-time status &amp; agent controls</div>
         </div>
         <div class="controls">
           <button class="btn ok" data-ctrl="start">Start</button>
           <button class="btn warn" data-ctrl="restart">Restart</button>
           <button class="btn ghost" data-ctrl="stop">Stop</button>
-          <button class="btn danger" id="emergencyBtn" title="Stop server, rotasi token MCP, matikan exposure">Emergency Kill</button>
+          <button class="btn danger" id="emergencyBtn" title="Stop server, rotate MCP token, and disable tunnel exposure">Emergency Kill</button>
         </div>
       </header>
 
@@ -86,20 +86,20 @@
             <div class="card-meta" id="statWatchdogMeta">Heartbeat —</div>
           </div>
           <div class="card">
-            <div class="card-label">Tunnel &amp; Publik</div>
+            <div class="card-label">Tunnel &amp; Public URL</div>
             <div class="card-val" id="statTunnel">—</div>
             <div class="card-meta" id="statTunnelMeta">
               <span id="pubUrlText">—</span>
-              <button id="checkPubBtn" class="btn-mini">Cek Publik</button>
+              <button id="checkPubBtn" class="btn-mini">Check Public</button>
             </div>
           </div>
           <div class="card">
-            <div class="card-label">Autostart &amp; Scope Akses</div>
+            <div class="card-label">Autostart &amp; Access Scope</div>
             <div class="card-val" id="statScope">FULL ACCESS</div>
             <div class="card-meta">
               <label class="switch-row">
                 <input id="autostartToggle" type="checkbox">
-                <span id="autostartLabel">Autostart Windows: —</span>
+                <span id="autostartLabel">Windows Autostart: —</span>
               </label>
             </div>
           </div>
@@ -108,7 +108,7 @@
         <div class="grid-2">
           <div class="card">
             <div class="card-head">
-              <span>CPU &amp; RAM Live</span>
+              <span>Live CPU &amp; RAM</span>
               <span class="muted" id="resSummary">—</span>
             </div>
             <div class="spark-row">
@@ -125,17 +125,17 @@
 
           <div class="card">
             <div class="card-head">
-              <span>Penyimpanan Disk</span>
+              <span>Disk Storage</span>
               <span class="muted" id="sysTime">—</span>
             </div>
-            <div id="diskList" class="disk-list">Memuat...</div>
+            <div id="diskList" class="disk-list">Loading...</div>
           </div>
         </div>
 
         <div class="card">
           <div class="card-head">
             <span>Live Audit Stream (<code>actions.log</code>)</span>
-            <button id="clearLiveBtn" class="btn-mini">Bersihkan Tampilan</button>
+            <button id="clearLiveBtn" class="btn-mini">Clear View</button>
           </div>
           <div id="liveLogBox" class="log-box"></div>
         </div>
@@ -145,19 +145,19 @@
       <section id="tab-approvals" class="tab-panel">
         <div class="card">
           <div class="card-head">
-            <span>Antrean Persetujuan Pending</span>
-            <button id="refreshAprBtn" class="btn-mini">Muat Ulang</button>
+            <span>Pending Approval Queue</span>
+            <button id="refreshAprBtn" class="btn-mini">Refresh</button>
           </div>
           <div id="pendingAprList" class="apr-list">
-            <div class="muted">Tidak ada permintaan persetujuan yang menunggu.</div>
+            <div class="muted">No pending approval requests.</div>
           </div>
         </div>
         <div class="card">
-          <div class="card-head"><span>Riwayat Persetujuan Terbaru</span></div>
+          <div class="card-head"><span>Recent Approval History</span></div>
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th style="width:165px">Waktu</th><th style="width:140px">Tool</th><th style="width:100px">Status</th><th>Dampak</th></tr>
+                <tr><th style="width:165px">Time</th><th style="width:140px">Tool</th><th style="width:100px">Status</th><th>Impact</th></tr>
               </thead>
               <tbody id="aprHistoryBody"></tbody>
             </table>
@@ -169,21 +169,21 @@
       <section id="tab-tools" class="tab-panel">
         <div class="card">
           <div class="card-head">
-            <span>Kendali Policy Per-Tool <span class="badge ok-bg">Hot-Reload</span></span>
+            <span>Per-Tool Policy Control <span class="badge ok-bg">Hot-Reload</span></span>
             <div class="controls">
-              <button class="btn-mini" data-preset="all_ask">Semua Ask</button>
-              <button class="btn-mini" data-preset="read_only">Read-only Saja</button>
-              <button class="btn-mini" data-preset="all_allow">Semua Allow</button>
+              <button class="btn-mini" data-preset="all_ask">All Ask</button>
+              <button class="btn-mini" data-preset="read_only">Read-only Only</button>
+              <button class="btn-mini" data-preset="all_allow">All Allow</button>
               <button class="btn-mini" data-preset="reset">Reset Default</button>
             </div>
           </div>
           <div class="muted" style="margin-bottom:10px">
-            Policy <code>deny</code> menyembunyikan tool dari <code>list_tools</code> Gemini dan memblokir eksekusi. Policy <code>ask</code> menunggu persetujuan di tab Approval.
+            Policy <code>deny</code> hides the tool from Gemini's <code>list_tools</code> and blocks execution. Policy <code>ask</code> pauses and waits for approval in the Approvals tab.
           </div>
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Tool</th><th>Kategori</th><th>Tipe</th><th>Panggilan (7h)</th><th style="width:160px">Policy Efektif</th></tr>
+                <tr><th>Tool</th><th>Category</th><th>Type</th><th>Calls (7d)</th><th style="width:160px">Effective Policy</th></tr>
               </thead>
               <tbody id="toolsBody"></tbody>
             </table>
@@ -195,42 +195,42 @@
       <section id="tab-mcpext" class="tab-panel">
         <div class="card">
           <div class="card-head">
-            <span>Tambah MCP Server Aplikasi Lain (<code>mcp_servers.json</code>)</span>
-            <span class="muted">Tool eksternal otomatis muncul di Gemini dengan prefix <code>&lt;id&gt;__&lt;tool&gt;</code></span>
+            <span>Add External App MCP Server (<code>mcp_servers.json</code>)</span>
+            <span class="muted">External tools are exposed to Gemini as <code>&lt;id&gt;__&lt;tool&gt;</code></span>
           </div>
           <form id="mcpExtForm" class="form-grid">
             <fieldset>
-              <legend>Identitas &amp; Transport</legend>
-              <label>ID Unik (huruf kecil/angka/underscore) <input id="extId" type="text" placeholder="mis. obsidian, sqlite_db, blender" required></label>
-              <label>Nama Tampilan <input id="extName" type="text" placeholder="mis. Obsidian Vault" required></label>
+              <legend>Identity &amp; Transport</legend>
+              <label>Unique ID (lowercase/digits/underscore) <input id="extId" type="text" placeholder="e.g. obsidian, sqlite_db, blender" required></label>
+              <label>Display Name <input id="extName" type="text" placeholder="e.g. Obsidian Vault" required></label>
               <label>Transport
                 <select id="extTransport">
-                  <option value="stdio">stdio (jalankan perintah lokal: npx / python / uvx)</option>
+                  <option value="stdio">stdio (local command: npx / python / uvx)</option>
                   <option value="http">http (Streamable HTTP URL)</option>
                   <option value="sse">sse (Legacy SSE URL)</option>
                 </select>
               </label>
             </fieldset>
             <fieldset>
-              <legend>Detail Koneksi</legend>
-              <label>Command (untuk stdio) <input id="extCmd" type="text" placeholder="mis. npx atau python"></label>
-              <label>Arguments (dipisah spasi, untuk stdio) <input id="extArgs" type="text" placeholder="mis. -y mcp-obsidian C:\Vault"></label>
-              <label>URL (untuk http / sse) <input id="extUrl" type="text" placeholder="mis. http://127.0.0.1:8080/mcp"></label>
+              <legend>Connection Details</legend>
+              <label>Command (for stdio) <input id="extCmd" type="text" placeholder="e.g. npx or python"></label>
+              <label>Arguments (space-separated, for stdio) <input id="extArgs" type="text" placeholder="e.g. -y mcp-obsidian C:\Vault"></label>
+              <label>URL (for http / sse) <input id="extUrl" type="text" placeholder="e.g. http://127.0.0.1:8080/mcp"></label>
             </fieldset>
             <div class="form-actions">
-              <button type="submit" class="btn primary">Simpan MCP Server</button>
+              <button type="submit" class="btn primary">Save MCP Server</button>
             </div>
           </form>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <span>Daftar MCP Server Terhubung</span>
-            <button id="refreshMcpExtBtn" class="btn-mini">Muat Ulang</button>
+            <span>Connected External MCP Servers</span>
+            <button id="refreshMcpExtBtn" class="btn-mini">Refresh</button>
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>ID / Nama</th><th>Transport</th><th>Target</th><th>Status</th><th style="width:210px">Aksi</th></tr></thead>
+              <thead><tr><th>ID / Name</th><th>Transport</th><th>Target</th><th>Status</th><th style="width:210px">Actions</th></tr></thead>
               <tbody id="mcpExtBody"></tbody>
             </table>
           </div>
@@ -242,105 +242,105 @@
       <section id="tab-security" class="tab-panel">
         <form id="scopeForm" class="card">
           <div class="card-head">
-            <span>Mode Scope Akses Agent <span class="badge ok-bg">Hot-Reload</span></span>
-            <span class="muted">Batasi agent ke folder project tertentu atau aplikasi tertentu saja</span>
+            <span>Agent Access Scope Mode <span class="badge ok-bg">Hot-Reload</span></span>
+            <span class="muted">Restrict the agent to specific project folders or applications</span>
           </div>
           <div class="scope-grid" id="scopeModes">
-            <label class="scope-opt"><input type="radio" name="scopeMode" value="full" checked> <strong>Full Access</strong><span>Semua folder &amp; aplikasi (tetap blokir token/System32)</span></label>
-            <label class="scope-opt"><input type="radio" name="scopeMode" value="project"> <strong>Per Folder Project</strong><span>Hanya file, Git &amp; shell di folder project terpilih</span></label>
-            <label class="scope-opt"><input type="radio" name="scopeMode" value="app"> <strong>Per Aplikasi</strong><span>Hanya buka/klik/kontrol aplikasi terpilih</span></label>
-            <label class="scope-opt"><input type="radio" name="scopeMode" value="combined"> <strong>Project + Aplikasi</strong><span>Gabungan batas folder project &amp; daftar aplikasi</span></label>
+            <label class="scope-opt"><input type="radio" name="scopeMode" value="full" checked> <strong>Full Access</strong><span>All folders &amp; apps (still blocks tokens &amp; System32)</span></label>
+            <label class="scope-opt"><input type="radio" name="scopeMode" value="project"> <strong>Project Folders Only</strong><span>File, Git &amp; shell tools restricted to listed folders</span></label>
+            <label class="scope-opt"><input type="radio" name="scopeMode" value="app"> <strong>Apps Only</strong><span>Only launch/click/control listed applications</span></label>
+            <label class="scope-opt"><input type="radio" name="scopeMode" value="combined"> <strong>Project + Apps</strong><span>Enforce both project folder and app allowlists</span></label>
           </div>
           <div class="form-grid" style="margin-top:12px">
             <fieldset>
-              <legend>Folder Project Diizinkan (<code>allowed_projects</code>)</legend>
-              <label>1 folder absolut per baris
-                <textarea id="scopeProjects" rows="4" placeholder="D:\Projects\WebApp&#10;D:\Projects\Notes"></textarea>
+              <legend>Allowed Project Folders (<code>allowed_projects</code>)</legend>
+              <label>1 absolute folder path per line
+                <textarea id="scopeProjects" rows="4" placeholder="C:\Projects\WebApp&#10;C:\Projects\Notes"></textarea>
               </label>
             </fieldset>
             <fieldset>
-              <legend>Aplikasi Diizinkan (<code>allowed_apps</code>)</legend>
-              <label>1 nama aplikasi / exe / judul per baris (mis. <code>notepad</code>, <code>code</code>, <code>chrome</code>)
+              <legend>Allowed Applications (<code>allowed_apps</code>)</legend>
+              <label>1 app name / exe / window title per line (e.g. <code>notepad</code>, <code>code</code>, <code>chrome</code>)
                 <textarea id="scopeApps" rows="4" placeholder="notepad&#10;code&#10;chrome"></textarea>
               </label>
               <div class="controls">
-                <button type="button" id="detectAppsBtn" class="btn-mini">Deteksi Aplikasi Terbuka</button>
+                <button type="button" id="detectAppsBtn" class="btn-mini">Detect Open Apps</button>
               </div>
               <div id="openAppsChips" class="chips-wrap"></div>
             </fieldset>
           </div>
           <div class="row-between" style="margin-top:12px">
-            <label class="check-row"><input id="scopeRestrictGui" type="checkbox" checked> Blokir tool GUI/sistem global di luar scope terpilih</label>
-            <button type="submit" class="btn primary">Simpan Scope Akses</button>
+            <label class="check-row"><input id="scopeRestrictGui" type="checkbox" checked> Block global GUI/system tools outside selected scope</label>
+            <button type="submit" class="btn primary">Save Access Scope</button>
           </div>
         </form>
 
         <form id="securityForm" class="card form-grid">
           <fieldset>
             <legend>Path Allowlist &amp; Denylist <span class="badge ok-bg">Hot-Reload</span></legend>
-            <label>Path Allowlist (1 folder per baris; kosong = semua folder non-denylist)
+            <label>Path Allowlist (1 folder per line; empty = all non-denylisted folders)
               <textarea id="secAllowlist" rows="4" placeholder="C:\Projects\MyApp&#10;C:\Users\YourName\Documents"></textarea>
             </label>
-            <label>Path Denylist (prefix absolut atau segmen folder/file)
+            <label>Path Denylist (absolute prefix or folder/file name segment)
               <textarea id="secDenylist" rows="5"></textarea>
             </label>
           </fieldset>
 
           <fieldset>
             <legend>Command Denylist &amp; Rate Limit <span class="badge ok-bg">Hot-Reload</span></legend>
-            <label>Command Denylist Regex (1 pola per baris)
+            <label>Command Denylist Regex (1 pattern per line)
               <textarea id="secCmdDeny" rows="4"></textarea>
             </label>
             <div class="inline-3">
-              <label>Maks / Menit <input id="rlMin" type="number" min="0"></label>
-              <label>Maks / Jam <input id="rlHour" type="number" min="0"></label>
-              <label>Maks / Hari <input id="rlDay" type="number" min="0"></label>
+              <label>Max / Min <input id="rlMin" type="number" min="0"></label>
+              <label>Max / Hour <input id="rlHour" type="number" min="0"></label>
+              <label>Max / Day <input id="rlDay" type="number" min="0"></label>
             </div>
-            <label class="check-row"><input id="secReqApr" type="checkbox"> Wajib approval untuk semua tool destruktif</label>
+            <label class="check-row"><input id="secReqApr" type="checkbox"> Require approval for all destructive tools</label>
             <div class="inline-2">
-              <label>Approval Timeout (detik) <input id="secAprTimeout" type="number" min="10"></label>
-              <label>Maks Snapshot Undo <input id="secUndoMax" type="number" min="1" max="200"></label>
+              <label>Approval Timeout (sec) <input id="secAprTimeout" type="number" min="10"></label>
+              <label>Max Undo Snapshots <input id="secUndoMax" type="number" min="1" max="200"></label>
             </div>
-            <label class="check-row"><input id="secUndoEnabled" type="checkbox"> Aktifkan Undo Stack (snapshot sebelum write/delete/move)</label>
+            <label class="check-row"><input id="secUndoEnabled" type="checkbox"> Enable Undo Stack (snapshot before write/edit/delete/move)</label>
           </fieldset>
 
           <div class="form-actions">
-            <button type="submit" class="btn primary">Simpan Guardrails</button>
+            <button type="submit" class="btn primary">Save Guardrails</button>
           </div>
         </form>
 
         <div class="grid-2">
           <div class="card">
             <div class="card-head">
-              <span>TOTP 2FA Dashboard</span>
-              <span id="totpStatusBadge" class="badge">NONAKTIF</span>
+              <span>Dashboard TOTP 2FA</span>
+              <span id="totpStatusBadge" class="badge">DISABLED</span>
             </div>
             <div class="muted" style="margin-bottom:10px">
-              Opsional: tambahkan kode 6-digit (Google Authenticator / Aegis / Authy) saat login dashboard.
+              Optional: require a 6-digit authenticator code (Google Authenticator / Aegis / Authy) when signing in.
             </div>
             <div class="controls" style="margin-bottom:10px">
               <button type="button" id="totpSetupBtn" class="btn primary">Setup TOTP</button>
-              <button type="button" id="totpDisableBtn" class="btn ghost">Nonaktifkan TOTP</button>
+              <button type="button" id="totpDisableBtn" class="btn ghost">Disable TOTP</button>
             </div>
             <div id="totpSetupBox" class="hidden">
-              <div class="muted">Secret Base32: <code id="totpSecretVal"></code></div>
+              <div class="muted">Base32 Secret: <code id="totpSecretVal"></code></div>
               <div class="muted" style="margin:6px 0; word-break:break-all">URI: <code id="totpUriVal"></code></div>
               <div class="filter-bar" style="margin-top:8px">
-                <input id="totpVerifyInput" type="text" maxlength="6" placeholder="Masukkan 6-digit kode untuk verifikasi">
-                <button type="button" id="totpEnableBtn" class="btn ok">Aktifkan</button>
+                <input id="totpVerifyInput" type="text" maxlength="6" placeholder="Enter 6-digit code to verify">
+                <button type="button" id="totpEnableBtn" class="btn ok">Enable</button>
               </div>
             </div>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <span>Undo Stack (Snapshot Pre-Mutasi)</span>
-              <button id="refreshUndoBtn" class="btn-mini">Muat Ulang</button>
+              <span>Undo Stack (Pre-Mutation Snapshots)</span>
+              <button id="refreshUndoBtn" class="btn-mini">Refresh</button>
             </div>
             <div class="table-wrap" style="max-height:280px">
               <table>
                 <thead>
-                  <tr><th>Waktu</th><th>Aksi</th><th>Path</th><th style="width:135px">Aksi</th></tr>
+                  <tr><th>Time</th><th>Action</th><th>Path</th><th style="width:135px">Actions</th></tr>
                 </thead>
                 <tbody id="undoBody"></tbody>
               </table>
@@ -354,21 +354,21 @@
       <section id="tab-gallery" class="tab-panel">
         <div class="card">
           <div class="card-head">
-            <span>Galeri Screenshot (<code>shots/</code>)</span>
-            <button id="refreshShotsBtn" class="btn-mini">Muat Ulang</button>
+            <span>Screenshot Gallery (<code>shots/</code>)</span>
+            <button id="refreshShotsBtn" class="btn-mini">Refresh</button>
           </div>
-          <div id="shotsGrid" class="shots-grid">Memuat...</div>
+          <div id="shotsGrid" class="shots-grid">Loading...</div>
         </div>
 
         <div class="grid-2">
           <div class="card">
             <div class="card-head">
-              <span>Background Jobs (F-305)</span>
-              <button id="refreshJobsBtn" class="btn-mini">Muat Ulang</button>
+              <span>Background Jobs</span>
+              <button id="refreshJobsBtn" class="btn-mini">Refresh</button>
             </div>
             <div class="table-wrap" style="max-height:280px">
               <table>
-                <thead><tr><th>Job</th><th>Status</th><th>Aksi</th></tr></thead>
+                <thead><tr><th>Job</th><th>Status</th><th>Actions</th></tr></thead>
                 <tbody id="jobsBody"></tbody>
               </table>
             </div>
@@ -377,12 +377,12 @@
 
           <div class="card">
             <div class="card-head">
-              <span>Riwayat Perintah + Run Lagi (F-308)</span>
-              <button id="refreshCmdsBtn" class="btn-mini">Muat Ulang</button>
+              <span>Recent Commands + Re-Run</span>
+              <button id="refreshCmdsBtn" class="btn-mini">Refresh</button>
             </div>
             <div class="table-wrap" style="max-height:320px">
               <table>
-                <thead><tr><th>Waktu</th><th>Perintah</th><th style="width:90px">Aksi</th></tr></thead>
+                <thead><tr><th>Time</th><th>Command</th><th style="width:90px">Action</th></tr></thead>
                 <tbody id="cmdsBody"></tbody>
               </table>
             </div>
@@ -390,29 +390,29 @@
         </div>
       </section>
 
-      <!-- TAB: PROMPTS, MEMORY & OBSIDIAN EXPORT -->
+      <!-- TAB: PROMPTS, MEMORY & EXPORT -->
       <section id="tab-prompts" class="tab-panel">
         <div class="grid-2">
           <div class="card">
-            <div class="card-head"><span>Pustaka Prompt (<code>prompts.json</code>)</span></div>
+            <div class="card-head"><span>Prompt Library (<code>prompts.json</code>)</span></div>
             <form id="promptForm" class="stack-form">
-              <input id="prmTitle" type="text" placeholder="Judul prompt (mis. Cek kesehatan disk)" required>
-              <input id="prmTags" type="text" placeholder="Tags dipisah koma (opsional)">
-              <textarea id="prmText" rows="3" placeholder="Isi prompt siap pakai..." required></textarea>
-              <button type="submit" class="btn primary">Simpan Prompt</button>
+              <input id="prmTitle" type="text" placeholder="Prompt title (e.g. Daily Disk Health Check)" required>
+              <input id="prmTags" type="text" placeholder="Comma-separated tags (optional)">
+              <textarea id="prmText" rows="3" placeholder="Reusable prompt text..." required></textarea>
+              <button type="submit" class="btn primary">Save Prompt</button>
             </form>
             <div id="promptsList" class="apr-list" style="margin-top:14px"></div>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <span>Memory Persisten Gemini (<code>memory.md</code>)</span>
-              <button id="exportObsidianBtn" class="btn-mini">Export Sesi ke Obsidian</button>
+              <span>Persistent Gemini Memory (<code>memory.md</code>)</span>
+              <button id="exportObsidianBtn" class="btn-mini">Export Session Markdown</button>
             </div>
-            <textarea id="memoryText" rows="14" style="width:100%" placeholder="Catat preferensi, lokasi proyek, atau aturan kerja untuk Gemini..."></textarea>
+            <textarea id="memoryText" rows="14" style="width:100%" placeholder="Store project locations, preferences, and rules for Gemini across sessions..."></textarea>
             <div class="controls" style="margin-top:10px">
-              <button id="saveMemoryBtn" class="btn primary">Simpan Memory</button>
-              <button id="reloadMemoryBtn" class="btn ghost">Muat Ulang</button>
+              <button id="saveMemoryBtn" class="btn primary">Save Memory</button>
+              <button id="reloadMemoryBtn" class="btn ghost">Reload</button>
             </div>
           </div>
         </div>
@@ -421,26 +421,26 @@
       <!-- TAB: SCHEDULED TASKS -->
       <section id="tab-tasks" class="tab-panel">
         <div class="card">
-          <div class="card-head"><span>Tambah Tugas Terjadwal Lokal (<code>tasks.json</code>)</span></div>
+          <div class="card-head"><span>Add Local Scheduled Task (<code>tasks.json</code>)</span></div>
           <form id="taskForm" class="filter-bar">
-            <input id="tskName" type="text" placeholder="Nama tugas" required>
-            <input id="tskCmd" type="text" placeholder="Perintah PowerShell" required style="flex:2">
+            <input id="tskName" type="text" placeholder="Task name" required>
+            <input id="tskCmd" type="text" placeholder="PowerShell command" required style="flex:2">
             <select id="tskType">
-              <option value="interval">Interval (menit)</option>
-              <option value="daily">Harian (HH:MM)</option>
+              <option value="interval">Interval (minutes)</option>
+              <option value="daily">Daily (HH:MM)</option>
             </select>
-            <input id="tskVal" type="text" value="60" style="width:95px" title="Menit atau HH:MM">
-            <button type="submit" class="btn primary">Tambah</button>
+            <input id="tskVal" type="text" value="60" style="width:95px" title="Minutes or HH:MM">
+            <button type="submit" class="btn primary">Add</button>
           </form>
         </div>
         <div class="card">
           <div class="card-head">
-            <span>Daftar Tugas Terjadwal</span>
-            <button id="refreshTasksBtn" class="btn-mini">Muat Ulang</button>
+            <span>Scheduled Tasks List</span>
+            <button id="refreshTasksBtn" class="btn-mini">Refresh</button>
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Nama</th><th>Jadwal</th><th>Perintah</th><th>Terakhir Jalan</th><th>Aksi</th></tr></thead>
+              <thead><tr><th>Name</th><th>Schedule</th><th>Command</th><th>Last Run</th><th>Actions</th></tr></thead>
               <tbody id="tasksBody"></tbody>
             </table>
           </div>
@@ -450,16 +450,16 @@
       <!-- TAB 5: SETTINGS -->
       <section id="tab-settings" class="tab-panel">
         <div id="restartBanner" class="banner hidden">
-          <span>Perubahan pada field <strong>Restart Required</strong> tersimpan. Klik <strong>Restart</strong> untuk menerapkan.</span>
-          <button class="btn warn" data-ctrl="restart">Restart Sekarang</button>
+          <span>Changes to <strong>Restart Required</strong> fields were saved. Click <strong>Restart</strong> to apply.</span>
+          <button class="btn warn" data-ctrl="restart">Restart Now</button>
         </div>
 
         <form id="settingsForm" class="card form-grid">
           <fieldset>
             <legend>Server <span class="badge warn-bg">Restart Required</span></legend>
             <label>Host <input name="server.host" type="text"></label>
-            <label>Port MCP <input name="server.port" type="number" min="1024" max="65535"></label>
-            <label>Session Idle Timeout (detik) <input name="server.session_idle_timeout" type="number" min="60"></label>
+            <label>MCP Port <input name="server.port" type="number" min="1024" max="65535"></label>
+            <label>Session Idle Timeout (sec) <input name="server.session_idle_timeout" type="number" min="60"></label>
             <label>Max Output Chars <input name="server.max_output_chars" type="number" min="1000"></label>
           </fieldset>
 
@@ -467,15 +467,15 @@
             <legend>Tunnel <span class="badge warn-bg">Restart Required</span></legend>
             <label>Mode
               <select name="tunnel.mode">
-                <option value="tailscale">tailscale (permanen)</option>
+                <option value="tailscale">tailscale (permanent URL)</option>
                 <option value="cloudflare">cloudflare (quick tunnel)</option>
-                <option value="none">none (lokal saja)</option>
+                <option value="none">none (local only)</option>
               </select>
             </label>
             <label>Target Port <input name="tunnel.target_port" type="number" min="1024" max="65535"></label>
             <label>Expose
               <select name="tunnel.expose">
-                <option value="public">public (Funnel)</option>
+                <option value="public">public (Tailscale Funnel)</option>
                 <option value="private">private (Tailscale Serve)</option>
               </select>
             </label>
@@ -483,9 +483,9 @@
 
           <fieldset>
             <legend>Admin Dashboard</legend>
-            <label>Bind Host (terkunci) <input name="admin.host" type="text" readonly></label>
-            <label>Port Admin <span class="badge warn-bg">Restart</span> <input name="admin.port" type="number" min="1024" max="65535"></label>
-            <label>Auto-Lock Idle Timeout (menit) <input name="admin.session_minutes" type="number" min="5"></label>
+            <label>Bind Host (locked) <input name="admin.host" type="text" readonly></label>
+            <label>Admin Port <span class="badge warn-bg">Restart</span> <input name="admin.port" type="number" min="1024" max="65535"></label>
+            <label>Auto-Lock Idle Timeout (min) <input name="admin.session_minutes" type="number" min="5"></label>
           </fieldset>
 
           <fieldset>
@@ -498,13 +498,13 @@
               </select>
             </label>
             <label>Audit Max Bytes <input name="logging.audit_max_bytes" type="number" min="1048576"></label>
-            <label class="check-row"><input name="logging.record_tool_args" type="checkbox"> Rekam argumen tool</label>
-            <label class="check-row"><input name="logging.record_duration" type="checkbox"> Rekam durasi eksekusi</label>
+            <label class="check-row"><input name="logging.record_tool_args" type="checkbox"> Record tool arguments</label>
+            <label class="check-row"><input name="logging.record_duration" type="checkbox"> Record execution duration</label>
           </fieldset>
 
           <div class="form-actions">
-            <button type="submit" class="btn primary">Simpan Pengaturan</button>
-            <button type="button" id="resetCfgBtn" class="btn ghost">Reset Default</button>
+            <button type="submit" class="btn primary">Save Settings</button>
+            <button type="button" id="resetCfgBtn" class="btn ghost">Reset Defaults</button>
           </div>
         </form>
       </section>
@@ -513,17 +513,17 @@
       <section id="tab-audit" class="tab-panel">
         <div class="card">
           <div class="filter-bar">
-            <input id="auditQuery" type="text" placeholder="Cari teks / perintah / path...">
-            <select id="auditTool"><option value="">Semua tool</option></select>
+            <input id="auditQuery" type="text" placeholder="Search text / command / path...">
+            <select id="auditTool"><option value="">All tools</option></select>
             <input id="auditLimit" type="number" value="200" min="10" max="2000" style="width:95px">
             <button id="auditSearchBtn" class="btn primary">Filter</button>
-            <button id="exportJsonBtn" class="btn ghost">Ekspor JSON</button>
-            <button id="exportCsvBtn" class="btn ghost">Ekspor CSV</button>
+            <button id="exportJsonBtn" class="btn ghost">Export JSON</button>
+            <button id="exportCsvBtn" class="btn ghost">Export CSV</button>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th style="width:170px">Waktu</th><th style="width:170px">Tool</th><th>Detail</th></tr>
+                <tr><th style="width:170px">Time</th><th style="width:170px">Tool</th><th>Detail</th></tr>
               </thead>
               <tbody id="auditBody"></tbody>
             </table>
@@ -546,9 +546,9 @@
               <option value="actions.log">actions.log</option>
             </select>
             <input id="logLinesInput" type="number" value="150" min="20" max="2000" style="width:95px">
-            <button id="logRefreshBtn" class="btn primary">Muat Ulang</button>
+            <button id="logRefreshBtn" class="btn primary">Reload</button>
           </div>
-          <pre id="sysLogPre" class="log-pre">Memuat...</pre>
+          <pre id="sysLogPre" class="log-pre">Loading...</pre>
         </div>
       </section>
     </main>

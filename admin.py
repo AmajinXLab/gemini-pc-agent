@@ -1325,9 +1325,9 @@ async def api_export_obsidian(request: Request) -> JSONResponse:
         "",
         f"# {title}",
         "",
-        f"Diekspor otomatis dari Admin Dashboard (`{len(entries)}` entri terbaru).",
+        f"Automatically exported from Admin Dashboard ({len(entries)} recent entries).",
         "",
-        "| Waktu | Tool | Detail |",
+        "| Time | Tool | Detail |",
         "|---|---|---|",
     ]
     for e in entries:
@@ -1503,7 +1503,7 @@ async def api_control_emergency(request: Request) -> JSONResponse:
     return JSONResponse(
         {
             "ok": True,
-            "message": "EMERGENCY KILL dipicu: token MCP dirotasi, tunnel dimatikan, server & dashboard dihentikan.",
+            "message": "EMERGENCY KILL triggered: MCP token rotated, tunnel disabled, server & dashboard stopping.",
         }
     )
 

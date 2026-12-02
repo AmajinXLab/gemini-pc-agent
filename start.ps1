@@ -175,7 +175,7 @@ if ($Status) {
             Write-Output "Mode: $($beat.mode)  Port: $($beat.port)"
         } else {
             Write-Output "Watchdog: DEAD (heartbeat stale: $($beat.timestamp), ${ageSec}s ago)"
-            Write-Output "  -> agent berjalan tanpa supervisor; jalankan 'gstart' untukpulihkan"
+            Write-Output "  -> agent is running unsupervised; run start.ps1 to recover"
         }
     } else {
         Write-Output "Watchdog: STOPPED"

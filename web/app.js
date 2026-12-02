@@ -77,24 +77,24 @@
     $("statMcp").textContent = mcpOk ? "RUNNING" : "DOWN";
     $("statMcp").className = "card-val " + (mcpOk ? "ok-txt" : "err-txt");
     const vis = mcpData.tools_visible != null ? `${mcpData.tools_visible}/${mcpData.tools}` : (mcpData.tools ?? "—");
-    $("statMcpMeta").textContent = `Port ${data.config_summary.server_port} · Tools aktif ${vis} · mcp ${mcpData.mcp_version ?? "—"}`;
+    $("statMcpMeta").textContent = `Port ${data.config_summary.server_port} · Active tools ${vis} · mcp ${mcpData.mcp_version ?? "—"}`;
 
     $("statWatchdog").textContent = data.watchdog_alive ? "ALIVE" : "DEAD / STALE";
     $("statWatchdog").className = "card-val " + (data.watchdog_alive ? "ok-txt" : "err-txt");
-    const age = data.heartbeat_age_sec != null ? `${data.heartbeat_age_sec}s lalu` : "—";
+    const age = data.heartbeat_age_sec != null ? `${data.heartbeat_age_sec}s ago` : "—";
     $("statWatchdogMeta").textContent = `PID ${(data.state && data.state.watchdog_pid) || "—"} · beat ${age}`;
 
     $("statTunnel").textContent = `${data.config_summary.mode.toUpperCase()} (${data.config_summary.expose})`;
-    $("pubUrlText").textContent = data.public_url || "(tidak ada)";
+    $("pubUrlText").textContent = data.public_url || "(none)";
 
     const sc = data.config_summary.access_scope || { mode: "full" };
-    const modeMap = { full: "FULL ACCESS", project: "PER PROJECT", app: "PER APLIKASI", combined: "PROJECT + APP" };
+    const modeMap = { full: "FULL ACCESS", project: "PROJECT ONLY", app: "APPS ONLY", combined: "PROJECT + APPS" };
     $("statScope").textContent = modeMap[sc.mode] || "FULL ACCESS";
     $("statScope").className = "card-val " + (sc.mode === "full" ? "" : "ok-txt");
 
     if (typeof data.autostart_enabled === "boolean") {
       $("autostartToggle").checked = data.autostart_enabled;
-      $("autostartLabel").textContent = `Autostart Windows: ${data.autostart_enabled ? "ON" : "OFF"}`;
+      $("autostartLabel").textContent = `Windows Autostart: ${data.autostart_enabled ? "ON" : "OFF"}`;
     }
   }
 
@@ -103,7 +103,7 @@
     const hist = payload.history || [];
     $("cpuVal").textContent = `${cur.cpu_pct ?? 0}%`;
     $("ramVal").textContent = `${cur.ram_pct ?? 0}%`;
-    $("resSummary").textContent = `RAM bebas ${cur.ram_free_gb ?? "—"} / ${cur.ram_total_gb ?? "—"} GB`;
+    $("resSummary").textContent = `RAM free ${cur.ram_free_gb ?? "—"} / ${cur.ram_total_gb ?? "—"} GB`;
     $("sysTime").textContent = cur.ts || "—";
 
     renderSparkline($("cpuSpark"), hist.map((x) => x.cpu_pct), "#38bdf8");
@@ -113,13 +113,13 @@
     const disks = cur.disks || {};
     const keys = Object.keys(disks);
     if (!keys.length) {
-      diskBox.textContent = "Tidak ada data disk.";
+      diskBox.textContent = "No disk data available.";
       return;
     }
     diskBox.innerHTML = keys.map((k) => {
       const d = disks[k];
       return `<div class="disk-item">
-        <div><strong>${k}:\\</strong> — bebas ${d.free_gb} GB / ${d.total_gb} GB (${d.used_pct}% terpakai)</div>
+        <div><strong>${k}:\\</strong> — ${d.free_gb} GB free / ${d.total_gb} GB (${d.used_pct}% used)</div>
         <div class="disk-bar"><div class="disk-fill" style="width:${d.used_pct}%"></div></div>
       </div>`;
     }).join("");
@@ -155,7 +155,7 @@
     const listEl = $("pendingAprList");
     listEl.innerHTML = "";
     if (!pending.length) {
-      listEl.innerHTML = `<div class="muted">Tidak ada permintaan persetujuan yang menunggu.</div>`;
+      listEl.innerHTML = `<div class="muted">No pending approval requests.</div>`;
     } else {
       const nowSec = Date.now() / 1000;
       for (const it of pending) {
@@ -169,7 +169,7 @@
         title.textContent = `${it.tool} (${it.id})`;
         const meta = document.createElement("span");
         meta.className = "muted";
-        meta.textContent = `${it.created_at} · sisa ~${left}s`;
+        meta.textContent = `${it.created_at} · ~${left}s left`;
         head.append(title, meta);
 
         const imp = document.createElement("div");
@@ -184,11 +184,11 @@
         btns.className = "controls";
         const okBtn = document.createElement("button");
         okBtn.className = "btn ok";
-        okBtn.textContent = "Setujui";
+        okBtn.textContent = "Approve";
         okBtn.addEventListener("click", () => decideApproval(it.id, "approve"));
         const noBtn = document.createElement("button");
         noBtn.className = "btn danger";
-        noBtn.textContent = "Tolak";
+        noBtn.textContent = "Deny";
         noBtn.addEventListener("click", () => decideApproval(it.id, "deny"));
         btns.append(okBtn, noBtn);
 
@@ -201,7 +201,7 @@
     histBody.innerHTML = "";
     const decided = items.filter((i) => i.status !== "pending").slice(0, 30);
     if (!decided.length) {
-      histBody.innerHTML = `<tr><td colspan="4" class="muted">Belum ada riwayat approval.</td></tr>`;
+      histBody.innerHTML = `<tr><td colspan="4" class="muted">No approval history yet.</td></tr>`;
     } else {
       for (const it of decided) {
         const tr = document.createElement("tr");
@@ -235,7 +235,7 @@
       body: JSON.stringify({ decision }),
     });
     const d = await r.json();
-    if (!r.ok) showToast(`Gagal: ${d.error || r.status}`);
+    if (!r.ok) showToast(`Failed: ${d.error || r.status}`);
     else showToast(`Approval ${id}: ${decision.toUpperCase()}`);
     await loadApprovals();
   }
@@ -280,7 +280,7 @@
           body: JSON.stringify({ tool: t.name, policy: sel.value }),
         });
         if (rr.ok) showToast(`${t.name} -> ${sel.value} (hot-reload)`);
-        else showToast("Gagal mengubah policy tool.");
+        else showToast("Failed to update tool policy.");
       });
       tdPol.appendChild(sel);
 
@@ -296,12 +296,12 @@
       body: JSON.stringify({ preset }),
     });
     if (r.ok) {
-      showToast(`Preset '${preset}' diterapkan (hot-reload).`);
+      showToast(`Preset '${preset}' applied (hot-reload).`);
       await loadTools();
     }
   }
 
-  // --- Security & Undo tab (F-202, F-203, F-205, F-206, F-207, F-602) ---
+  // --- Security & Undo tab ---
   async function loadSecurityTab() {
     await loadConfig();
     const sec = (state.config && state.config.security) || {};
@@ -326,7 +326,7 @@
 
     const totpOn = Boolean(state.config && state.config.admin && state.config.admin.totp);
     const tb = $("totpStatusBadge");
-    tb.textContent = totpOn ? "AKTIF" : "NONAKTIF";
+    tb.textContent = totpOn ? "ENABLED" : "DISABLED";
     tb.className = "badge " + (totpOn ? "ok-bg" : "warn-bg");
 
     await loadUndo();
@@ -356,10 +356,10 @@
       body: JSON.stringify(payload),
     });
     const d = await r.json();
-    if (!r.ok) showToast(`Gagal simpan guardrails: ${d.error || r.status}`);
+    if (!r.ok) showToast(`Failed to save guardrails: ${d.error || r.status}`);
     else {
       state.config = d.config;
-      showToast("Guardrails tersimpan (hot-reload).");
+      showToast("Guardrails saved (hot-reload).");
     }
   }
 
@@ -370,7 +370,7 @@
     tbody.innerHTML = "";
     const items = data.items || [];
     if (!items.length) {
-      tbody.innerHTML = `<tr><td colspan="4" class="muted">Belum ada snapshot undo.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="4" class="muted">No undo snapshots yet.</td></tr>`;
       return;
     }
     for (const it of items) {
@@ -393,16 +393,16 @@
         const dd = await rr.json();
         const pre = $("undoDiffPre");
         pre.classList.remove("hidden");
-        pre.textContent = dd.diff || "(tidak ada perbedaan)";
+        pre.textContent = dd.diff || "(no differences)";
       });
       const btn = document.createElement("button");
       btn.className = "btn-mini";
       btn.textContent = it.restored ? "Restored" : "Restore";
       btn.addEventListener("click", async () => {
-        if (!confirm(`Pulihkan '${it.original_path}' dari snapshot ${it.id}?`)) return;
+        if (!confirm(`Restore '${it.original_path}' from snapshot ${it.id}?`)) return;
         const rr = await api(`/api/undo/${encodeURIComponent(it.id)}`, { method: "POST" });
         const dd = await rr.json();
-        showToast(rr.ok ? dd.message : `Restore gagal: ${dd.error}`);
+        showToast(rr.ok ? dd.message : `Restore failed: ${dd.error}`);
         await loadUndo();
       });
       td4.append(diffBtn, btn);
@@ -418,11 +418,11 @@
     state.es = es;
     es.onopen = () => {
       $("sseDot").className = "dot live";
-      $("sseLabel").textContent = "Live SSE terhubung";
+      $("sseLabel").textContent = "Live SSE connected";
     };
     es.onerror = () => {
       $("sseDot").className = "dot err";
-      $("sseLabel").textContent = "SSE terputus — menyambung ulang...";
+      $("sseLabel").textContent = "SSE disconnected — reconnecting...";
     };
     es.addEventListener("status", (ev) => renderStatus(JSON.parse(ev.data)));
     es.addEventListener("system", (ev) => renderSystem(JSON.parse(ev.data)));
@@ -474,16 +474,16 @@
     });
     const data = await r.json();
     if (!r.ok) {
-      showToast(`Gagal simpan: ${data.error || r.status}`);
+      showToast(`Save failed: ${data.error || r.status}`);
       return;
     }
     state.config = data.config;
     if (data.restart_required) {
       $("restartBanner").classList.remove("hidden");
-      showToast("Pengaturan tersimpan (perlu restart).");
+      showToast("Settings saved (restart required).");
     } else {
       $("restartBanner").classList.add("hidden");
-      showToast("Pengaturan tersimpan (hot-reload).");
+      showToast("Settings saved (hot-reload).");
     }
   }
 
@@ -498,14 +498,14 @@
 
     const sel = $("auditTool");
     const curVal = sel.value;
-    sel.innerHTML = `<option value="">Semua tool</option>` +
+    sel.innerHTML = `<option value="">All tools</option>` +
       (data.tools || []).map((t) => `<option value="${t}">${t}</option>`).join("");
     sel.value = curVal;
 
     const body = $("auditBody");
     body.innerHTML = "";
     if (!state.auditEntries.length) {
-      body.innerHTML = `<tr><td colspan="3" class="muted">Tidak ada entri cocok.</td></tr>`;
+      body.innerHTML = `<tr><td colspan="3" class="muted">No matching entries.</td></tr>`;
       return;
     }
     for (const item of state.auditEntries) {
@@ -530,19 +530,19 @@
     const lines = $("logLinesInput").value || "150";
     const r = await api(`/api/logs/${encodeURIComponent(name)}?lines=${encodeURIComponent(lines)}`);
     const data = await r.json();
-    $("sysLogPre").textContent = (data.lines || []).join("\n") || "(kosong)";
+    $("sysLogPre").textContent = (data.lines || []).join("\n") || "(empty)";
   }
 
   // --- Control actions ---
   async function runControl(action) {
-    if (action === "stop" && !confirm("Hentikan MCP Server, Tunnel, dan Dashboard?")) return;
+    if (action === "stop" && !confirm("Stop MCP Server, Tunnel, and Dashboard?")) return;
     const r = await api(`/api/control/${action}`, { method: "POST" });
     const data = await r.json();
-    showToast(data.message || `Aksi ${action} dikirim.`);
+    showToast(data.message || `Action '${action}' sent.`);
     if (action === "restart") $("restartBanner").classList.add("hidden");
   }
 
-  // --- Fase 3: Gallery, Jobs, Commands, Prompts, Memory, Tasks ---
+  // --- Gallery, Jobs, Commands, Prompts, Memory, Tasks, External MCP ---
   async function loadShots() {
     const r = await api("/api/shots");
     const data = await r.json();
@@ -550,7 +550,7 @@
     grid.innerHTML = "";
     const items = data.items || [];
     if (!items.length) {
-      grid.innerHTML = `<div class="muted">Belum ada screenshot di shots/.</div>`;
+      grid.innerHTML = `<div class="muted">No screenshots in shots/ yet.</div>`;
       return;
     }
     for (const s of items) {
@@ -566,7 +566,7 @@
       lbl.textContent = `${s.name} (${s.size_kb} KB)`;
       const del = document.createElement("button");
       del.className = "btn-mini";
-      del.textContent = "Hapus";
+      del.textContent = "Delete";
       del.addEventListener("click", async () => {
         await api(`/api/shots/${encodeURIComponent(s.name)}`, { method: "DELETE" });
         await loadShots();
@@ -584,7 +584,7 @@
     tbody.innerHTML = "";
     const items = data.items || [];
     if (!items.length) {
-      tbody.innerHTML = `<tr><td colspan="3" class="muted">Belum ada background job.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="3" class="muted">No background jobs yet.</td></tr>`;
       return;
     }
     for (const j of items) {
@@ -602,7 +602,7 @@
         const rr = await api(`/api/jobs/${encodeURIComponent(j.id)}`);
         const d = await rr.json();
         $("jobOutPre").classList.remove("hidden");
-        $("jobOutPre").textContent = d.output_tail || "(belum ada output)";
+        $("jobOutPre").textContent = d.output_tail || "(no output yet)";
       });
       td3.appendChild(vBtn);
       if (j.status === "running") {
@@ -628,7 +628,7 @@
     tbody.innerHTML = "";
     const items = data.items || [];
     if (!items.length) {
-      tbody.innerHTML = `<tr><td colspan="3" class="muted">Belum ada riwayat run_command.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="3" class="muted">No run_command history yet.</td></tr>`;
       return;
     }
     for (const c of items) {
@@ -642,7 +642,7 @@
       const td3 = document.createElement("td");
       const btn = document.createElement("button");
       btn.className = "btn-mini";
-      btn.textContent = "Run Lagi";
+      btn.textContent = "Re-Run";
       btn.addEventListener("click", async () => {
         const rr = await api("/api/commands/rerun", {
           method: "POST",
@@ -650,7 +650,7 @@
           body: JSON.stringify(c),
         });
         const d = await rr.json();
-        showToast(rr.ok ? `Berjalan sebagai ${d.job.id}` : `Gagal: ${d.error}`);
+        showToast(rr.ok ? `Running as ${d.job.id}` : `Failed: ${d.error}`);
         await loadJobs();
       });
       td3.appendChild(btn);
@@ -666,7 +666,7 @@
     box.innerHTML = "";
     const items = data.items || [];
     if (!items.length) {
-      box.innerHTML = `<div class="muted">Belum ada prompt tersimpan.</div>`;
+      box.innerHTML = `<div class="muted">No saved prompts yet.</div>`;
       return;
     }
     for (const p of items.slice().reverse()) {
@@ -683,11 +683,11 @@
       cp.textContent = "Copy";
       cp.addEventListener("click", () => {
         navigator.clipboard.writeText(p.text);
-        showToast("Prompt disalin ke clipboard.");
+        showToast("Prompt copied to clipboard.");
       });
       const del = document.createElement("button");
       del.className = "btn-mini";
-      del.textContent = "Hapus";
+      del.textContent = "Delete";
       del.addEventListener("click", async () => {
         await api(`/api/prompts/${encodeURIComponent(p.id)}`, { method: "DELETE" });
         await loadPrompts();
@@ -716,7 +716,7 @@
     tbody.innerHTML = "";
     const items = data.items || [];
     if (!items.length) {
-      tbody.innerHTML = `<tr><td colspan="5" class="muted">Belum ada tugas terjadwal.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="muted">No scheduled tasks yet.</td></tr>`;
       return;
     }
     for (const t of items) {
@@ -724,13 +724,13 @@
       const td1 = document.createElement("td");
       td1.textContent = t.name;
       const td2 = document.createElement("td");
-      td2.textContent = t.schedule_type === "daily" ? `Harian ${t.daily_time}` : `Tiap ${t.interval_minutes} mnt`;
+      td2.textContent = t.schedule_type === "daily" ? `Daily ${t.daily_time}` : `Every ${t.interval_minutes}m`;
       const td3 = document.createElement("td");
       td3.className = "mono";
       td3.textContent = t.command;
       const td4 = document.createElement("td");
       td4.className = "mono";
-      td4.textContent = t.last_run_at ? `${t.last_run_at} (exit=${t.last_exit_code})` : "belum pernah";
+      td4.textContent = t.last_run_at ? `${t.last_run_at} (exit=${t.last_exit_code})` : "never";
       const td5 = document.createElement("td");
       const runBtn = document.createElement("button");
       runBtn.className = "btn-mini";
@@ -738,11 +738,11 @@
       runBtn.addEventListener("click", async () => {
         const rr = await api(`/api/tasks/${encodeURIComponent(t.id)}/run`, { method: "POST" });
         const dd = await rr.json();
-        showToast(rr.ok ? `Task dijalankan (${dd.job.id})` : `Gagal: ${dd.error}`);
+        showToast(rr.ok ? `Task started (${dd.job.id})` : `Failed: ${dd.error}`);
       });
       const delBtn = document.createElement("button");
       delBtn.className = "btn-mini";
-      delBtn.textContent = "Hapus";
+      delBtn.textContent = "Delete";
       delBtn.style.marginLeft = "6px";
       delBtn.addEventListener("click", async () => {
         await api(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "DELETE" });
@@ -761,7 +761,7 @@
     tbody.innerHTML = "";
     const servers = data.servers || [];
     if (!servers.length) {
-      tbody.innerHTML = `<tr><td colspan="5" class="muted">Belum ada MCP eksternal. Tambahkan di form atas untuk menghubungkan aplikasi lain.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="muted">No external MCP servers configured yet. Add one above to bridge another app.</td></tr>`;
       return;
     }
     for (const s of servers) {
@@ -787,7 +787,7 @@
       const td5 = document.createElement("td");
       const togBtn = document.createElement("button");
       togBtn.className = "btn-mini";
-      togBtn.textContent = s.enabled ? "Matikan" : "Aktifkan";
+      togBtn.textContent = s.enabled ? "Disable" : "Enable";
       togBtn.addEventListener("click", async () => {
         await api(`/api/mcp-servers/${encodeURIComponent(s.id)}/toggle`, { method: "POST" });
         await loadMcpExternal();
@@ -799,17 +799,17 @@
       testBtn.addEventListener("click", async () => {
         const pre = $("mcpTestPre");
         pre.classList.remove("hidden");
-        pre.textContent = `Menguji koneksi ke '${s.id}'...`;
+        pre.textContent = `Testing connection to '${s.id}'...`;
         const rr = await api(`/api/mcp-servers/${encodeURIComponent(s.id)}/test`, { method: "POST" });
         const dd = await rr.json();
         pre.textContent = JSON.stringify(dd, null, 2);
       });
       const delBtn = document.createElement("button");
       delBtn.className = "btn-mini";
-      delBtn.textContent = "Hapus";
+      delBtn.textContent = "Delete";
       delBtn.style.marginLeft = "6px";
       delBtn.addEventListener("click", async () => {
-        if (!confirm(`Hapus MCP server '${s.name}'?`)) return;
+        if (!confirm(`Delete external MCP server '${s.name}'?`)) return;
         await api(`/api/mcp-servers/${encodeURIComponent(s.id)}`, { method: "DELETE" });
         await loadMcpExternal();
       });
@@ -821,17 +821,17 @@
 
   // --- Tab routing ---
   const TAB_META = {
-    dashboard: ["Dashboard", "Status real-time, resource & live log"],
-    approvals: ["Antrean Approval", "Persetujuan langsung untuk tool ber-policy 'ask'"],
-    tools: ["Kendali Tools", "Atur policy allow / ask / deny per tool secara hot-reload"],
-    mcpext: ["Hub MCP Eksternal", "Hubungkan MCP server dari aplikasi lain (Obsidian, Blender, Notion, dll.)"],
-    security: ["Keamanan & Undo", "Mode scope akses, sandbox path, command denylist, rate limit, TOTP & snapshot restore"],
-    gallery: ["Galeri, Jobs & Riwayat Perintah", "Preview screenshot, antrean task panjang & rerun perintah"],
-    prompts: ["Pustaka Prompt & Memory", "Simpan prompt reusable, edit memory.md & ekspor sesi ke Obsidian"],
-    tasks: ["Tugas Terjadwal", "Cron lokal berjalan di watchdog tanpa membebani kuota Gemini"],
-    settings: ["Pengaturan", "Editor config.json (sumber tunggal kebenaran)"],
-    audit: ["Aktivitas (Audit Log)", "Riwayat seluruh aksi mutasi agent"],
-    logs: ["Log Sistem", "Tail file log server, watchdog, admin & tunnel"],
+    dashboard: ["Dashboard", "Real-time status, resources & live log"],
+    approvals: ["Approval Queue", "Live authorization for tools set to 'ask'"],
+    tools: ["Tool Policies", "Configure allow / ask / deny per tool with instant hot-reload"],
+    mcpext: ["External MCP Hub", "Bridge external MCP servers (Obsidian, Blender, Notion, SQLite, etc.)"],
+    security: ["Security & Undo", "Access scope, path sandbox, command denylist, rate limit, TOTP & snapshot restore"],
+    gallery: ["Gallery, Jobs & Command History", "Screenshot previews, long-running jobs & command re-run"],
+    prompts: ["Prompts & Memory", "Reusable prompts, persistent memory.md & session export"],
+    tasks: ["Scheduled Tasks", "Local watchdog cron running without Gemini quota"],
+    settings: ["Settings", "config.json editor (single source of truth)"],
+    audit: ["Audit Log", "Complete history of mutating agent actions"],
+    logs: ["System Logs", "Tail server, watchdog, admin & tunnel logs"],
   };
 
   function switchTab(name) {
@@ -872,8 +872,8 @@
       const data = await r.json().catch(() => ({}));
       if (data.totp_required) $("totpLoginWrap").classList.remove("hidden");
       $("loginError").textContent = data.error === "too_many_attempts"
-        ? "Terlalu banyak percobaan gagal. Coba lagi 5 menit."
-        : (data.error === "invalid_totp" ? "Kode TOTP 6-digit salah." : "Token tidak valid.");
+        ? "Too many failed attempts. Try again in 5 minutes."
+        : (data.error === "invalid_totp" ? "Invalid 6-digit TOTP code." : "Invalid admin token.");
     }
   });
 
@@ -895,7 +895,7 @@
 
   $("emergencyBtn").addEventListener("click", async () => {
     const ok = confirm(
-      "EMERGENCY KILL!\n\nIni akan:\n1. Merotasi secret-token.txt (URL Gemini lama langsung hangus)\n2. Mematikan Tailscale Funnel\n3. Menghentikan MCP Server, Watchdog & Dashboard\n\nLanjutkan?"
+      "EMERGENCY KILL!\n\nThis will:\n1. Rotate secret-token.txt (invalidates your old Gemini URL immediately)\n2. Turn off Tailscale Funnel/Serve\n3. Stop MCP Server, Watchdog & Dashboard\n\nContinue?"
     );
     if (!ok) return;
     const r = await api("/api/control/emergency", {
@@ -904,18 +904,18 @@
       body: JSON.stringify({}),
     });
     const d = await r.json();
-    showToast(d.message || "Emergency Kill dipicu.", 6000);
+    showToast(d.message || "Emergency Kill triggered.", 6000);
   });
 
   $("checkPubBtn").addEventListener("click", async () => {
-    $("checkPubBtn").textContent = "Mengecek...";
+    $("checkPubBtn").textContent = "Checking...";
     try {
       const r = await api("/api/status?public=1");
       const data = await r.json();
       const ok = data.public_health && data.public_health.ok;
-      showToast(ok ? "Public Health: OK" : "Public Health: FAILED / tidak terjangkau");
+      showToast(ok ? "Public Health: OK" : "Public Health: FAILED / unreachable");
     } finally {
-      $("checkPubBtn").textContent = "Cek Publik";
+      $("checkPubBtn").textContent = "Check Public";
     }
   });
 
@@ -926,7 +926,7 @@
 
   $("autostartToggle").addEventListener("change", async (ev) => {
     const enabled = ev.target.checked;
-    $("autostartLabel").textContent = "Menyimpan autostart...";
+    $("autostartLabel").textContent = "Saving autostart...";
     try {
       const r = await api("/api/autostart", {
         method: "POST",
@@ -936,10 +936,10 @@
       const d = await r.json();
       if (!r.ok) {
         ev.target.checked = !enabled;
-        showToast(`Autostart gagal: ${d.error || r.status}`);
+        showToast(`Autostart failed: ${d.error || r.status}`);
       } else {
-        $("autostartLabel").textContent = `Autostart Windows: ${d.enabled ? "ON" : "OFF"}`;
-        showToast(`Autostart Windows: ${d.enabled ? "DIAKTIFKAN" : "DINONAKTIFKAN"}`);
+        $("autostartLabel").textContent = `Windows Autostart: ${d.enabled ? "ON" : "OFF"}`;
+        showToast(`Windows Autostart: ${d.enabled ? "ENABLED" : "DISABLED"}`);
       }
     } catch {
       ev.target.checked = !enabled;
@@ -954,11 +954,11 @@
     const allowed_projects = lines("scopeProjects");
     const allowed_apps = lines("scopeApps");
     if ((mode === "project" || mode === "combined") && !allowed_projects.length) {
-      showToast("Isi minimal 1 folder project terlebih dahulu.");
+      showToast("Add at least 1 project folder first.");
       return;
     }
     if ((mode === "app" || mode === "combined") && !allowed_apps.length) {
-      showToast("Isi minimal 1 nama aplikasi terlebih dahulu.");
+      showToast("Add at least 1 application name first.");
       return;
     }
     const payload = structuredClone(state.config || {});
@@ -976,10 +976,10 @@
       body: JSON.stringify(payload),
     });
     const d = await r.json();
-    if (!r.ok) showToast(`Gagal simpan scope: ${d.error || r.status}`);
+    if (!r.ok) showToast(`Failed to save scope: ${d.error || r.status}`);
     else {
       state.config = d.config;
-      showToast(`Scope akses '${mode.toUpperCase()}' aktif (hot-reload).`);
+      showToast(`Access scope '${mode.toUpperCase()}' active (hot-reload).`);
     }
   });
 
@@ -1024,29 +1024,29 @@
     if (r.ok) {
       $("totpSetupBox").classList.add("hidden");
       $("totpVerifyInput").value = "";
-      showToast("TOTP 2FA diaktifkan!");
+      showToast("TOTP 2FA enabled!");
       await loadSecurityTab();
     } else {
-      showToast(`Verifikasi TOTP gagal: ${d.error}`);
+      showToast(`TOTP verification failed: ${d.error}`);
     }
   });
   $("totpDisableBtn").addEventListener("click", async () => {
-    if (!confirm("Nonaktifkan TOTP 2FA untuk login dashboard?")) return;
+    if (!confirm("Disable TOTP 2FA for dashboard login?")) return;
     const r = await api("/api/totp/disable", { method: "POST" });
     if (r.ok) {
-      showToast("TOTP 2FA dinonaktifkan.");
+      showToast("TOTP 2FA disabled.");
       await loadSecurityTab();
     }
   });
 
   $("settingsForm").addEventListener("submit", saveConfig);
   $("resetCfgBtn").addEventListener("click", async () => {
-    if (!confirm("Reset semua pengaturan ke default?")) return;
+    if (!confirm("Reset all settings to defaults?")) return;
     const r = await api("/api/config/reset", { method: "POST" });
     const data = await r.json();
     state.config = data.config;
     await loadConfig();
-    showToast("Pengaturan direset ke default.");
+    showToast("Settings reset to defaults.");
   });
 
   $("auditSearchBtn").addEventListener("click", loadAudit);
@@ -1096,10 +1096,10 @@
       $("extCmd").value = "";
       $("extArgs").value = "";
       $("extUrl").value = "";
-      showToast(`MCP '${d.server.id}' disimpan (hot-reload).`);
+      showToast(`External MCP '${d.server.id}' saved (hot-reload).`);
       await loadMcpExternal();
     } else {
-      showToast(`Gagal simpan MCP: ${d.error}`);
+      showToast(`Failed to save MCP: ${d.error}`);
     }
   });
 
@@ -1115,7 +1115,7 @@
       $("prmTitle").value = "";
       $("prmTags").value = "";
       $("prmText").value = "";
-      showToast("Prompt disimpan.");
+      showToast("Prompt saved.");
       await loadPrompts();
     }
   });
@@ -1126,7 +1126,7 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content: $("memoryText").value }),
     });
-    if (r.ok) showToast("memory.md tersimpan.");
+    if (r.ok) showToast("memory.md saved.");
   });
   $("reloadMemoryBtn").addEventListener("click", loadMemory);
 
@@ -1137,7 +1137,7 @@
       body: JSON.stringify({ limit: 100 }),
     });
     const d = await r.json();
-    showToast(r.ok ? `Diekspor ke Obsidian (${d.count} entri)` : `Gagal ekspor: ${d.error}`);
+    showToast(r.ok ? `Exported ${d.count} entries to Markdown` : `Export failed: ${d.error}`);
   });
 
   $("taskForm").addEventListener("submit", async (ev) => {
@@ -1160,10 +1160,10 @@
     if (r.ok) {
       $("tskName").value = "";
       $("tskCmd").value = "";
-      showToast("Tugas terjadwal ditambahkan.");
+      showToast("Scheduled task added.");
       await loadTasks();
     } else {
-      showToast(`Gagal: ${d.error}`);
+      showToast(`Failed: ${d.error}`);
     }
   });
 

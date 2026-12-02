@@ -52,18 +52,18 @@ HARD_PROTECTED_FILENAMES = {
 # Canonical catalog of the 23 built-in MCP tools (for Dashboard Tools tab & presets).
 TOOL_CATALOG: list[dict[str, Any]] = [
     {"name": "run_command", "category": "Shell", "read_only": False},
-    {"name": "get_system_info", "category": "Sistem", "read_only": True},
-    {"name": "list_processes", "category": "Sistem", "read_only": True},
-    {"name": "kill_process", "category": "Sistem", "read_only": False},
-    {"name": "open_application", "category": "Sistem", "read_only": False},
+    {"name": "get_system_info", "category": "System", "read_only": True},
+    {"name": "list_processes", "category": "System", "read_only": True},
+    {"name": "kill_process", "category": "System", "read_only": False},
+    {"name": "open_application", "category": "System", "read_only": False},
     {"name": "read_file", "category": "File", "read_only": True},
     {"name": "write_file", "category": "File", "read_only": False},
     {"name": "list_directory", "category": "File", "read_only": True},
     {"name": "search_files", "category": "File", "read_only": True},
     {"name": "delete_path", "category": "File", "read_only": False},
     {"name": "move_path", "category": "File", "read_only": False},
-    {"name": "take_screenshot", "category": "Layar", "read_only": True},
-    {"name": "get_screen_info", "category": "Layar", "read_only": True},
+    {"name": "take_screenshot", "category": "Screen", "read_only": True},
+    {"name": "get_screen_info", "category": "Screen", "read_only": True},
     {"name": "mouse_move", "category": "Mouse", "read_only": False},
     {"name": "mouse_click", "category": "Mouse", "read_only": False},
     {"name": "mouse_drag", "category": "Mouse", "read_only": False},
@@ -81,9 +81,9 @@ TOOL_CATALOG: list[dict[str, Any]] = [
     {"name": "get_job_output", "category": "Shell", "read_only": True},
     {"name": "list_jobs", "category": "Shell", "read_only": True},
     {"name": "stop_job", "category": "Shell", "read_only": False},
-    {"name": "notify_user", "category": "Produktivitas", "read_only": False},
-    {"name": "memory_read", "category": "Produktivitas", "read_only": True},
-    {"name": "memory_write", "category": "Produktivitas", "read_only": False},
+    {"name": "notify_user", "category": "Productivity", "read_only": False},
+    {"name": "memory_read", "category": "Productivity", "read_only": True},
+    {"name": "memory_write", "category": "Productivity", "read_only": False},
     {"name": "clipboard_history", "category": "Keyboard", "read_only": True},
     {"name": "clipboard_image", "category": "Keyboard", "read_only": True},
     # Fase 4 intelligence & control extensions (tools/)
@@ -93,10 +93,10 @@ TOOL_CATALOG: list[dict[str, Any]] = [
     {"name": "sleep_seconds", "category": "Window", "read_only": True},
     {"name": "resize_move_window", "category": "Window", "read_only": False},
     {"name": "set_window_state", "category": "Window", "read_only": False},
-    {"name": "prevent_sleep", "category": "Sistem", "read_only": False},
-    {"name": "get_battery_info", "category": "Sistem", "read_only": True},
-    {"name": "set_volume", "category": "Sistem", "read_only": False},
-    {"name": "lock_screen", "category": "Sistem", "read_only": False},
+    {"name": "prevent_sleep", "category": "System", "read_only": False},
+    {"name": "get_battery_info", "category": "System", "read_only": True},
+    {"name": "set_volume", "category": "System", "read_only": False},
+    {"name": "lock_screen", "category": "System", "read_only": False},
     # Fase 5 integration extensions (tools/)
     {"name": "browser_open", "category": "Browser", "read_only": False},
     {"name": "browser_click", "category": "Browser", "read_only": False},
@@ -661,33 +661,33 @@ def build_impact_preview(tool_name: str, arguments: dict[str, Any]) -> str:
                             break
             except OSError:
                 pass
-            return f"Akan menghapus folder '{p}' (~{files} file, {total / 1024:.1f} KB)"
+            return f"Will delete folder '{p}' (~{files} files, {total / 1024:.1f} KB)"
         if p.exists():
             try:
                 sz = p.stat().st_size
-                return f"Akan menghapus file '{p}' ({sz} B)"
+                return f"Will delete file '{p}' ({sz} B)"
             except OSError:
                 pass
-        return f"Akan menghapus path '{p}'"
+        return f"Will delete path '{p}'"
 
     if tool_name == "write_file":
         p = Path(str(arguments.get("path", ""))).expanduser()
         content = str(arguments.get("content", ""))
-        verb = "Menambahkan ke" if arguments.get("append") else ("Menimpa" if p.exists() else "Membuat")
-        return f"{verb} file '{p}' ({len(content)} karakter)"
+        verb = "Appending to" if arguments.get("append") else ("Overwriting" if p.exists() else "Creating")
+        return f"{verb} file '{p}' ({len(content)} chars)"
 
     if tool_name == "move_path":
-        return f"Memindahkan '{arguments.get('source', '')}' -> '{arguments.get('destination', '')}'"
+        return f"Moving '{arguments.get('source', '')}' -> '{arguments.get('destination', '')}'"
 
     if tool_name == "run_command":
         shell = arguments.get("shell", "powershell")
         cmd = str(arguments.get("command", ""))[:180]
-        return f"Menjalankan {shell}: {cmd}"
+        return f"Running {shell}: {cmd}"
 
     if tool_name == "kill_process":
-        return f"Menghentikan proses PID={arguments.get('pid')} (force={arguments.get('force', True)})"
+        return f"Terminating process PID={arguments.get('pid')} (force={arguments.get('force', True)})"
 
-    return f"Memanggil tool '{tool_name}' dengan {len(arguments)} argumen"
+    return f"Calling tool '{tool_name}' with {len(arguments)} argument(s)"
 
 
 def _prune_and_expire_approvals(items: list[dict[str, Any]]) -> list[dict[str, Any]]:

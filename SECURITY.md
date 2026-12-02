@@ -11,7 +11,7 @@
    - `admin.py` **always** binds strictly to `127.0.0.1` and refuses to share the MCP/tunnel port. Never expose port `8768` to the internet.
    - Protected by `HttpOnly; SameSite=Strict` signed JWT cookies, CSRF token enforcement (`X-CSRF-Token`), login rate limiting, and optional **TOTP 2FA**.
 3. **Access Scope & Per-Tool Policies**:
-   - Use **Access Scope** (`Per Folder Project`, `Per Aplikasi`, or `Project + Aplikasi`) in the Dashboard to restrict the agent strictly to specific folders or apps.
+   - Use **Access Scope** (`Project Folders Only`, `Apps Only`, or `Project + Apps`) in the Dashboard to restrict the agent strictly to specific folders or apps.
    - Set high-risk tools (`delete_path`, `run_command`, `kill_process`) to **`ask`** so they pause and wait for your approval in the Dashboard.
 4. **Undo Stack & Emergency Kill**:
    - Pre-mutation snapshots (`undo/`) let you inspect diffs and restore overwritten/deleted files with 1 click.
@@ -21,4 +21,4 @@
 - **Never share or screenshot** your full MCP URL (it contains your secret token).
 - Stop the tunnel (`start.ps1 -Stop`) whenever you are not actively using the agent.
 - Use `tunnel.expose = "private"` (`tailscale serve`) if you only connect from devices on your own Tailscale tailnet.
-- Review `logs/actions.log` (or the **Aktivitas** tab) periodically.
+- Review `logs/actions.log` (or the **Audit Log** tab) periodically.

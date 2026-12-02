@@ -31,7 +31,7 @@ Windows 10/11 Desktop Session + External MCP Hub (mcp_servers.json)
   - **MCP Prompts**: `daily_health_check`, `safe_workspace_cleanup`
 - **Multi-App External MCP Hub**: Connect other MCP servers (`stdio`, `http`, or `sse` — e.g., Obsidian, Notion, Blender, SQLite) from the Dashboard and expose them through the same Gemini endpoint (`<server_id>__<tool>`).
 - **Granular Security & Control**:
-  - **Access Scope Modes**: `Full Access`, `Per Folder Project`, `Per Aplikasi`, or `Project + Aplikasi` (hot-reload).
+  - **Access Scope Modes**: `Full Access`, `Project Folders Only`, `Apps Only`, or `Project + Apps` (hot-reload).
   - **Per-Tool Policies**: `allow` / `ask` / `deny` (denied tools are dynamically hidden from `list_tools`).
   - **Live Approval Queue**: Tools set to `ask` pause and show an impact card in the Dashboard for 1-click Approve/Deny.
   - **Undo Stack + Diff Viewer**: Automatic snapshots before `write_file`/`edit_file`/`delete_path`/`move_path` with 1-click restore.
@@ -45,9 +45,20 @@ Windows 10/11 Desktop Session + External MCP Hub (mcp_servers.json)
 ### Prerequisites
 - **Windows 10/11** (interactive logged-in desktop session required for GUI tools)
 - **Python 3.11 – 3.14**
-- **Tailscale** (recommended for permanent `https://<your-host>.ts.net` URL) or **cloudflared** (temporary URL)
+- **Tailscale** (recommended — gives a free, permanent `https://<your-host>.ts.net` URL) or **cloudflared** (temporary URL)
 
-### 1. Download & Run Setup
+### 1. Tailscale One-Time Setup (Recommended for Permanent URL)
+If you want a permanent HTTPS URL that never changes across restarts:
+1. **Install & Sign In**: Download Tailscale for Windows from https://tailscale.com/download/windows and sign in from the system tray icon.
+2. **Enable MagicDNS & HTTPS Certificates**: Open the [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns), ensure **MagicDNS** is **ON**, then scroll down and click **Enable HTTPS**.
+3. **Enable Funnel (one-time)**: Run once in PowerShell:
+   ```powershell
+   tailscale funnel --bg 8767
+   ```
+   If Funnel is not enabled on your tailnet yet, Tailscale will print an approval link — open it in your browser and click **Enable Funnel**.
+   > Want private tailnet-only access instead of public Funnel? Switch `tunnel.expose` to `"private"` in the Dashboard **Settings** tab (uses `tailscale serve`).
+
+### 2. Download & Run Setup
 ```powershell
 git clone https://github.com/AmajinXLab/gemini-pc-agent.git
 cd gemini-pc-agent
@@ -55,7 +66,7 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 `setup.ps1` automatically creates an isolated `.venv` (pinning `mcp==1.30.0`), installs all dependencies, copies `config.example.json` → `config.json`, and generates `secret-token.txt` & `admin-token.txt` with user-only ACLs.
 
-### 2. Start the Agent
+### 3. Start the Agent
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\start.ps1 -Mode tailscale
 ```
@@ -66,11 +77,11 @@ powershell -ExecutionPolicy Bypass -File .\start.ps1 -Mode none        # local o
 ```
 Your full MCP URL (`https://<your-host>.ts.net/<TOKEN>/mcp`) is saved to `public-url.txt` and copied to your clipboard automatically.
 
-### 3. Open Local Admin Dashboard
+### 4. Open Local Admin Dashboard
 Open **`http://127.0.0.1:8768`** in your browser and log in with the token in `admin-token.txt`.
-From here you can toggle **Autostart Windows (ON/OFF)**, set **Access Scope** (`Full` / `Per Project` / `Per Aplikasi`), configure tool policies, approve `ask` requests, connect external MCP apps, and monitor live logs.
+From here you can toggle **Windows Autostart (ON/OFF)**, set **Access Scope** (`Full` / `Project Folders` / `Apps Only` / `Project + Apps`), configure tool policies, approve `ask` requests, connect external MCP apps, and monitor live logs.
 
-### 4. Connect to Gemini Web
+### 5. Connect to Gemini Web
 1. Open `gemini.google.com` → **Settings** → **Connected Apps** → **Custom apps** → **Add a custom app**.
 2. Paste your MCP URL: `https://<your-host>.ts.net/<TOKEN>/mcp`
 3. Approve the connection — Gemini can now see and invoke your enabled PC tools.
