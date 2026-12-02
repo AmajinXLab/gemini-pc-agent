@@ -5,6 +5,7 @@
     config: null,
     auditEntries: [],
     approvals: [],
+    activeTab: "dashboard",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -834,11 +835,19 @@
     logs: ["System Logs", "Tail server, watchdog, admin & tunnel logs"],
   };
 
+  function renderTabHeader(name) {
+    const t = window.I18N ? window.I18N.t : null;
+    const titleKey = `tab_${name}_title`;
+    const subKey = `tab_${name}_sub`;
+    $("pageTitle").textContent = (t && t(titleKey) !== titleKey) ? t(titleKey) : TAB_META[name][0];
+    $("pageSub").textContent = (t && t(subKey) !== subKey) ? t(subKey) : TAB_META[name][1];
+  }
+
   function switchTab(name) {
+    state.activeTab = name;
     document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
-    $("pageTitle").textContent = TAB_META[name][0];
-    $("pageSub").textContent = TAB_META[name][1];
+    renderTabHeader(name);
     if (name === "approvals") loadApprovals();
     if (name === "tools") loadTools();
     if (name === "mcpext") loadMcpExternal();
@@ -851,16 +860,21 @@
     if (name === "logs") loadSysLog();
   }
 
+  window.addEventListener("gpa:langchange", () => {
+    renderTabHeader(state.activeTab || "dashboard");
+  });
+
   // --- Bind events ---
   $("loginForm").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     $("loginError").textContent = "";
     const token = $("tokenInput").value.trim();
     const totp_code = $("totpLoginInput").value.trim();
+    const remember_minutes = Number(($("rememberDuration") && $("rememberDuration").value) || 10080);
     const r = await fetch("/api/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token, totp_code }),
+      body: JSON.stringify({ token, totp_code, remember_minutes }),
     });
     if (r.ok) {
       const data = await r.json();

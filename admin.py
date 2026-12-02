@@ -21,6 +21,7 @@ import copy
 import csv
 import ctypes
 import difflib
+import hashlib
 import hmac
 import io
 import json
@@ -67,7 +68,8 @@ URL_FILE = BASE_DIR / "public-url.txt"
 
 ADMIN_HOST = "127.0.0.1"  # NON-NEGOTIABLE
 SESSION_COOKIE = "gemini_admin_session"
-_JWT_SECRET = secrets.token_bytes(32)
+_FALLBACK_JWT_SECRET = secrets.token_bytes(32)
+_REVOKED_JTIS: set[str] = set()
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 ALLOWED_LOG_FILES = {
@@ -136,26 +138,53 @@ def _verify_token(candidate: str | None) -> bool:
     return hmac.compare_digest(candidate.strip(), expected)
 
 
-def _issue_session() -> tuple[str, str]:
-    minutes = int(cfg.get("admin.session_minutes", 120))
+def _get_jwt_secret() -> bytes:
+    """Derive signing key deterministically from admin-token.txt so sessions survive
+    admin restarts and PC reboots, while immediately invalidating on token rotation."""
+    tok = _load_admin_token()
+    if not tok:
+        return _FALLBACK_JWT_SECRET
+    return hashlib.sha256(b"gemini-pc-agent-admin-jwt-v1:" + tok.encode("utf-8")).digest()
+
+
+def _issue_session(remember_minutes: int | None = None) -> tuple[str, str, int]:
+    default_min = int(cfg.get("admin.session_minutes", 120))
+    if remember_minutes is not None:
+        try:
+            minutes = int(remember_minutes)
+        except (TypeError, ValueError):
+            minutes = default_min
+    else:
+        minutes = default_min
+    minutes = max(5, min(43200, minutes))  # 5 min .. 30 days
+    ttl_sec = minutes * 60
     now = int(time.time())
     csrf_tok = secrets.token_urlsafe(24)
     jti = secrets.token_hex(12)
     _SESSION_LAST_SEEN[jti] = float(now)
-    payload = {"sub": "admin", "jti": jti, "csrf": csrf_tok, "iat": now, "exp": now + max(5, minutes) * 60}
-    cookie_jwt = jwt.encode(payload, _JWT_SECRET, algorithm="HS256")
-    return cookie_jwt, csrf_tok
+    payload = {
+        "sub": "admin",
+        "jti": jti,
+        "csrf": csrf_tok,
+        "ttl": ttl_sec,
+        "iat": now,
+        "exp": now + ttl_sec,
+    }
+    cookie_jwt = jwt.encode(payload, _get_jwt_secret(), algorithm="HS256")
+    return cookie_jwt, csrf_tok, ttl_sec
 
 
 def _decode_session(cookie_val: str | None) -> dict[str, Any] | None:
     if not cookie_val:
         return None
     try:
-        data = jwt.decode(cookie_val, _JWT_SECRET, algorithms=["HS256"])
+        data = jwt.decode(cookie_val, _get_jwt_secret(), algorithms=["HS256"])
         if data.get("sub") != "admin":
             return None
         jti = str(data.get("jti") or "")
-        idle_limit = max(5, int(cfg.get("admin.session_minutes", 120))) * 60
+        if jti and jti in _REVOKED_JTIS:
+            return None
+        idle_limit = int(data.get("ttl") or (max(5, int(cfg.get("admin.session_minutes", 120))) * 60))
         now = time.time()
         last = _SESSION_LAST_SEEN.get(jti)
         if last is not None and (now - last) > idle_limit:
@@ -428,6 +457,8 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
+        path = scope.get("path", "")
+
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
@@ -442,6 +473,8 @@ class SecurityHeadersMiddleware:
                         ),
                     ]
                 )
+                if path == "/" or path.startswith("/static/"):
+                    headers.append((b"cache-control", b"no-cache, must-revalidate"))
                 message["headers"] = headers
             await send(message)
 
@@ -506,16 +539,17 @@ async def api_login(request: Request) -> JSONResponse:
             return JSONResponse({"error": "invalid_totp", "totp_required": True}, status_code=401)
 
     _LOGIN_FAILS.pop(client_ip, None)
-    cookie_jwt, csrf_tok = _issue_session()
-    _audit("admin_login", f"ip={client_ip}")
-    resp = JSONResponse({"ok": True, "csrf_token": csrf_tok})
+    remember_minutes = body.get("remember_minutes")
+    cookie_jwt, csrf_tok, ttl_sec = _issue_session(remember_minutes=remember_minutes)
+    _audit("admin_login", f"ip={client_ip} ttl_min={ttl_sec // 60}")
+    resp = JSONResponse({"ok": True, "csrf_token": csrf_tok, "ttl_minutes": ttl_sec // 60})
     resp.set_cookie(
         SESSION_COOKIE,
         cookie_jwt,
         httponly=True,
         samesite="strict",
         secure=False,  # localhost HTTP only
-        max_age=int(cfg.get("admin.session_minutes", 120)) * 60,
+        max_age=ttl_sec,
     )
     return resp
 
@@ -526,7 +560,9 @@ async def api_logout(request: Request) -> JSONResponse:
         return err
     session = _decode_session(request.cookies.get(SESSION_COOKIE))
     if session and session.get("jti"):
-        _SESSION_LAST_SEEN.pop(str(session["jti"]), None)
+        jti = str(session["jti"])
+        _SESSION_LAST_SEEN.pop(jti, None)
+        _REVOKED_JTIS.add(jti)
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(SESSION_COOKIE)
     return resp

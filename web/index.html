@@ -9,16 +9,34 @@
 <body>
   <div id="loginView" class="login-wrap hidden">
     <div class="login-card">
-      <h1>Gemini PC Agent</h1>
-      <p class="muted">Local Admin Dashboard (<code>127.0.0.1</code>)</p>
+      <div class="login-top-row">
+        <div>
+          <h1>Gemini PC Agent</h1>
+          <p class="muted" data-i18n="login_sub">Local Admin Dashboard (127.0.0.1)</p>
+        </div>
+        <select id="loginLangSelect" class="lang-select" aria-label="Language">
+          <option value="en">EN · English</option>
+          <option value="id">ID · Indonesia</option>
+          <option value="zh">ZH · 中文</option>
+          <option value="ja">JA · 日本語</option>
+          <option value="es">ES · Español</option>
+        </select>
+      </div>
       <form id="loginForm">
-        <label for="tokenInput">Admin Token (<code>admin-token.txt</code>)</label>
-        <input id="tokenInput" type="password" autocomplete="off" placeholder="Paste admin token here..." required>
+        <label for="tokenInput" data-i18n="login_token_lbl">Admin Token (admin-token.txt)</label>
+        <input id="tokenInput" type="password" autocomplete="off" data-i18n-ph="login_token_ph" placeholder="Paste admin token here..." required>
         <div id="totpLoginWrap" class="hidden">
-          <label for="totpLoginInput">TOTP Code (6 digits)</label>
+          <label for="totpLoginInput" data-i18n="login_totp_lbl">TOTP Code (6 digits)</label>
           <input id="totpLoginInput" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456">
         </div>
-        <button type="submit" class="btn primary full">Sign In</button>
+        <label for="rememberDuration" data-i18n="login_remember_lbl">Keep me signed in</label>
+        <select id="rememberDuration">
+          <option value="120" data-i18n="dur_2h">2 hours</option>
+          <option value="1440" data-i18n="dur_24h">24 hours</option>
+          <option value="10080" selected data-i18n="dur_7d">7 days (Recommended)</option>
+          <option value="43200" data-i18n="dur_30d">30 days</option>
+        </select>
+        <button type="submit" class="btn primary full" data-i18n="login_btn">Sign In</button>
       </form>
       <div id="loginError" class="error-text"></div>
     </div>
@@ -32,41 +50,48 @@
       </div>
 
       <nav class="nav">
-        <button class="nav-btn active" data-tab="dashboard">Dashboard</button>
+        <button class="nav-btn active" data-tab="dashboard" data-i18n="nav_dashboard">Dashboard</button>
         <button class="nav-btn" data-tab="approvals">
-          Approvals <span id="aprNavBadge" class="pill-count hidden">0</span>
+          <span data-i18n="nav_approvals">Approvals</span> <span id="aprNavBadge" class="pill-count hidden">0</span>
         </button>
-        <button class="nav-btn" data-tab="tools">Tools (54)</button>
-        <button class="nav-btn" data-tab="mcpext">External MCP</button>
-        <button class="nav-btn" data-tab="security">Security &amp; Undo</button>
-        <button class="nav-btn" data-tab="gallery">Gallery &amp; Jobs</button>
-        <button class="nav-btn" data-tab="prompts">Prompts &amp; Memory</button>
-        <button class="nav-btn" data-tab="tasks">Scheduled Tasks</button>
-        <button class="nav-btn" data-tab="settings">Settings</button>
-        <button class="nav-btn" data-tab="audit">Audit Log</button>
-        <button class="nav-btn" data-tab="logs">System Logs</button>
+        <button class="nav-btn" data-tab="tools" data-i18n="nav_tools">Tools (54)</button>
+        <button class="nav-btn" data-tab="mcpext" data-i18n="nav_mcpext">External MCP</button>
+        <button class="nav-btn" data-tab="security" data-i18n="nav_security">Security &amp; Undo</button>
+        <button class="nav-btn" data-tab="gallery" data-i18n="nav_gallery">Gallery &amp; Jobs</button>
+        <button class="nav-btn" data-tab="prompts" data-i18n="nav_prompts">Prompts &amp; Memory</button>
+        <button class="nav-btn" data-tab="tasks" data-i18n="nav_tasks">Scheduled Tasks</button>
+        <button class="nav-btn" data-tab="settings" data-i18n="nav_settings">Settings</button>
+        <button class="nav-btn" data-tab="audit" data-i18n="nav_audit">Audit Log</button>
+        <button class="nav-btn" data-tab="logs" data-i18n="nav_logs">System Logs</button>
       </nav>
 
       <div class="sidebar-footer">
+        <select id="sidebarLangSelect" class="lang-select" aria-label="Language">
+          <option value="en">🌐 English</option>
+          <option value="id">🌐 Bahasa Indonesia</option>
+          <option value="zh">🌐 中文</option>
+          <option value="ja">🌐 日本語</option>
+          <option value="es">🌐 Español</option>
+        </select>
         <div class="sse-pill">
           <span id="sseDot" class="dot"></span>
-          <span id="sseLabel">Connecting SSE...</span>
+          <span id="sseLabel" data-i18n="sse_connecting">Connecting SSE...</span>
         </div>
-        <button id="logoutBtn" class="btn ghost full">Logout</button>
+        <button id="logoutBtn" class="btn ghost full" data-i18n="btn_logout">Logout</button>
       </div>
     </aside>
 
     <main class="main">
       <header class="topbar">
         <div>
-          <h2 id="pageTitle">Dashboard</h2>
-          <div id="pageSub" class="muted">Real-time status &amp; agent controls</div>
+          <h2 id="pageTitle" data-i18n="tab_dashboard_title">Dashboard</h2>
+          <div id="pageSub" class="muted" data-i18n="tab_dashboard_sub">Real-time status &amp; agent controls</div>
         </div>
         <div class="controls">
-          <button class="btn ok" data-ctrl="start">Start</button>
-          <button class="btn warn" data-ctrl="restart">Restart</button>
-          <button class="btn ghost" data-ctrl="stop">Stop</button>
-          <button class="btn danger" id="emergencyBtn" title="Stop server, rotate MCP token, and disable tunnel exposure">Emergency Kill</button>
+          <button class="btn ok" data-ctrl="start" data-i18n="btn_start">Start</button>
+          <button class="btn warn" data-ctrl="restart" data-i18n="btn_restart">Restart</button>
+          <button class="btn ghost" data-ctrl="stop" data-i18n="btn_stop">Stop</button>
+          <button class="btn danger" id="emergencyBtn" title="Stop server, rotate MCP token, and disable tunnel exposure" data-i18n="btn_emergency">Emergency Kill</button>
         </div>
       </header>
 
@@ -76,25 +101,25 @@
       <section id="tab-dashboard" class="tab-panel active">
         <div class="grid-3">
           <div class="card">
-            <div class="card-label">MCP Server</div>
+            <div class="card-label" data-i18n="card_mcp">MCP Server</div>
             <div class="card-val" id="statMcp">—</div>
             <div class="card-meta" id="statMcpMeta">Port — · Tools —</div>
           </div>
           <div class="card">
-            <div class="card-label">Watchdog</div>
+            <div class="card-label" data-i18n="card_watchdog">Watchdog</div>
             <div class="card-val" id="statWatchdog">—</div>
             <div class="card-meta" id="statWatchdogMeta">Heartbeat —</div>
           </div>
           <div class="card">
-            <div class="card-label">Tunnel &amp; Public URL</div>
+            <div class="card-label" data-i18n="card_tunnel">Tunnel &amp; Public URL</div>
             <div class="card-val" id="statTunnel">—</div>
             <div class="card-meta" id="statTunnelMeta">
               <span id="pubUrlText">—</span>
-              <button id="checkPubBtn" class="btn-mini">Check Public</button>
+              <button id="checkPubBtn" class="btn-mini" data-i18n="btn_check_pub">Check Public</button>
             </div>
           </div>
           <div class="card">
-            <div class="card-label">Autostart &amp; Access Scope</div>
+            <div class="card-label" data-i18n="card_autostart">Autostart &amp; Access Scope</div>
             <div class="card-val" id="statScope">FULL ACCESS</div>
             <div class="card-meta">
               <label class="switch-row">
@@ -108,7 +133,7 @@
         <div class="grid-2">
           <div class="card">
             <div class="card-head">
-              <span>Live CPU &amp; RAM</span>
+              <span data-i18n="card_cpu_ram">Live CPU &amp; RAM</span>
               <span class="muted" id="resSummary">—</span>
             </div>
             <div class="spark-row">
@@ -125,7 +150,7 @@
 
           <div class="card">
             <div class="card-head">
-              <span>Disk Storage</span>
+              <span data-i18n="card_disk">Disk Storage</span>
               <span class="muted" id="sysTime">—</span>
             </div>
             <div id="diskList" class="disk-list">Loading...</div>
@@ -134,8 +159,8 @@
 
         <div class="card">
           <div class="card-head">
-            <span>Live Audit Stream (<code>actions.log</code>)</span>
-            <button id="clearLiveBtn" class="btn-mini">Clear View</button>
+            <span><span data-i18n="card_live_audit">Live Audit Stream</span> (<code>actions.log</code>)</span>
+            <button id="clearLiveBtn" class="btn-mini" data-i18n="btn_clear">Clear View</button>
           </div>
           <div id="liveLogBox" class="log-box"></div>
         </div>
@@ -195,12 +220,12 @@
       <section id="tab-mcpext" class="tab-panel">
         <div class="card">
           <div class="card-head">
-            <span>Add External App MCP Server (<code>mcp_servers.json</code>)</span>
+            <span><span data-i18n="ext_add_head">Add External App MCP Server</span> (<code>mcp_servers.json</code>)</span>
             <span class="muted">External tools are exposed to Gemini as <code>&lt;id&gt;__&lt;tool&gt;</code></span>
           </div>
           <form id="mcpExtForm" class="form-grid">
             <fieldset>
-              <legend>Identity &amp; Transport</legend>
+              <legend data-i18n="ext_leg_id">Identity &amp; Transport</legend>
               <label>Unique ID (lowercase/digits/underscore) <input id="extId" type="text" placeholder="e.g. obsidian, sqlite_db, blender" required></label>
               <label>Display Name <input id="extName" type="text" placeholder="e.g. Obsidian Vault" required></label>
               <label>Transport
@@ -212,21 +237,21 @@
               </label>
             </fieldset>
             <fieldset>
-              <legend>Connection Details</legend>
+              <legend data-i18n="ext_leg_conn">Connection Details</legend>
               <label>Command (for stdio) <input id="extCmd" type="text" placeholder="e.g. npx or python"></label>
               <label>Arguments (space-separated, for stdio) <input id="extArgs" type="text" placeholder="e.g. -y mcp-obsidian C:\Vault"></label>
               <label>URL (for http / sse) <input id="extUrl" type="text" placeholder="e.g. http://127.0.0.1:8080/mcp"></label>
             </fieldset>
             <div class="form-actions">
-              <button type="submit" class="btn primary">Save MCP Server</button>
+              <button type="submit" class="btn primary" data-i18n="ext_save_btn">Save MCP Server</button>
             </div>
           </form>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <span>Connected External MCP Servers</span>
-            <button id="refreshMcpExtBtn" class="btn-mini">Refresh</button>
+            <span data-i18n="ext_list_head">Connected External MCP Servers</span>
+            <button id="refreshMcpExtBtn" class="btn-mini" data-i18n="btn_refresh">Refresh</button>
           </div>
           <div class="table-wrap">
             <table>
@@ -503,8 +528,8 @@
           </fieldset>
 
           <div class="form-actions">
-            <button type="submit" class="btn primary">Save Settings</button>
-            <button type="button" id="resetCfgBtn" class="btn ghost">Reset Defaults</button>
+            <button type="submit" class="btn primary" data-i18n="settings_save_btn">Save Settings</button>
+            <button type="button" id="resetCfgBtn" class="btn ghost" data-i18n="settings_reset_btn">Reset Defaults</button>
           </div>
         </form>
       </section>
@@ -554,6 +579,7 @@
     </main>
   </div>
 
+  <script src="/static/i18n.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
