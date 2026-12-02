@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8767,
+    "session_idle_timeout": 1800,
+    "max_output_chars": 50000
+  },
+  "tunnel": {
+    "mode": "tailscale",
+    "target_port": 8767,
+    "expose": "public"
+  },
+  "auth": {
+    "enabled": true,
+    "token_file": "secret-token.txt"
+  },
+  "admin": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8768,
+    "token_file": "admin-token.txt",
+    "session_minutes": 120,
+    "totp": false
+  },
+  "security": {
+    "default_policy": "allow",
+    "tool_policy": {},
+    "path_allowlist": [],
+    "path_denylist": [
+      "C:\\Windows\\System32",
+      "C:\\Program Files",
+      "C:\\Program Files (x86)",
+      ".git",
+      ".ssh",
+      "secret-token.txt",
+      "admin-token.txt",
+      "admin-totp.txt"
+    ],
+    "command_denylist_regex": [
+      "(?i)\\bdiskpart\\b",
+      "(?i)\\bcipher\\s+/w",
+      "(?i)\\bformat\\s+[a-z]:",
+      "(?i)Remove-Item\\b.*-Recurse\\b.*[a-z]:\\\\($|\\s|[\"'])"
+    ],
+    "rate_limit": {
+      "per_minute": 60,
+      "per_hour": 300,
+      "per_day": 2000
+    },
+    "require_approval": false,
+    "approval_timeout_seconds": 300,
+    "undo_enabled": true,
+    "undo_max_snapshots": 20,
+    "access_scope": {
+      "mode": "full",
+      "allowed_projects": [],
+      "allowed_apps": [],
+      "restrict_global_gui": true
+    }
+  },
+  "features": {
+    "clipboard_history": true,
+    "snapshot_gallery": true,
+    "shots_max_files": 50,
+    "prompt_library": true,
+    "scheduled_tasks": true,
+    "memory_file": "memory.md",
+    "obsidian_export_dir": "",
+    "tool_cache": true,
+    "notifications": {
+      "provider": "windows",
+      "topic": ""
+    }
+  },
+  "logging": {
+    "audit_max_bytes": 10485760,
+    "record_tool_args": true,
+    "record_tool_results": false,
+    "record_duration": true
+  }
+}
