@@ -279,6 +279,13 @@
         <div class="highlights-bar">
           <div class="section-title">System Highlights</div>
           <div class="ctrl-pills">
+            <label class="ctrl-pill toggle-pill" title="Start automatically on login">
+              <span id="autostartLabel">Autostart</span>
+              <span class="toggle-switch">
+                <input id="autostartToggle" type="checkbox">
+                <span class="toggle-slider"></span>
+              </span>
+            </label>
             <button type="button" class="ctrl-pill" data-ctrl="start"><span class="c-dot ok"></span><span data-i18n="btn_start">Start</span></button>
             <button type="button" class="ctrl-pill" data-ctrl="restart"><span class="c-dot warn"></span><span data-i18n="btn_restart">Restart</span></button>
             <button type="button" class="ctrl-pill" data-ctrl="stop"><span class="c-dot muted"></span><span data-i18n="btn_stop">Stop</span></button>
@@ -367,10 +374,7 @@
               <div class="kpi-main">
                 <div class="card-val" id="statScope">FULL ACCESS</div>
                 <div class="card-meta">
-                  <label class="switch-row">
-                    <input id="autostartToggle" type="checkbox">
-                    <span id="autostartLabel">Windows Autostart: —</span>
-                  </label>
+                  <span class="muted">Active folder &amp; app policy</span>
                 </div>
               </div>
               <div class="scope-dots" aria-hidden="true">

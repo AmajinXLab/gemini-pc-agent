@@ -271,7 +271,7 @@
 
     if (typeof data.autostart_enabled === "boolean") {
       $("autostartToggle").checked = data.autostart_enabled;
-      $("autostartLabel").textContent = `Windows Autostart: ${data.autostart_enabled ? "ON" : "OFF"}`;
+      $("autostartLabel").textContent = "Autostart";
       if ($("statAutoPill")) $("statAutoPill").textContent = data.autostart_enabled ? "Auto ON" : "Auto OFF";
     }
   }
@@ -1454,7 +1454,7 @@
 
   $("autostartToggle").addEventListener("change", async (ev) => {
     const enabled = ev.target.checked;
-    $("autostartLabel").textContent = "Saving autostart...";
+    $("autostartLabel").textContent = "Saving...";
     try {
       const r = await api("/api/autostart", {
         method: "POST",
@@ -1464,13 +1464,16 @@
       const d = await r.json();
       if (!r.ok) {
         ev.target.checked = !enabled;
+        $("autostartLabel").textContent = "Autostart";
         showToast(`Autostart failed: ${d.error || r.status}`);
       } else {
-        $("autostartLabel").textContent = `Windows Autostart: ${d.enabled ? "ON" : "OFF"}`;
+        $("autostartLabel").textContent = "Autostart";
+        if ($("statAutoPill")) $("statAutoPill").textContent = d.enabled ? "Auto ON" : "Auto OFF";
         showToast(`Windows Autostart: ${d.enabled ? "ENABLED" : "DISABLED"}`);
       }
     } catch {
       ev.target.checked = !enabled;
+      $("autostartLabel").textContent = "Autostart";
     }
   });
 
