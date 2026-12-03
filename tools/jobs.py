@@ -14,12 +14,12 @@ from typing import Any, Literal
 
 from mcp.types import ToolAnnotations
 
+import platform_os as pos
 import security
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 LOGS_DIR = BASE_DIR / "logs"
 JOBS_FILE = LOGS_DIR / "jobs.json"
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _jobs_lock = threading.RLock()
 _running_procs: dict[str, subprocess.Popen] = {}
@@ -69,7 +69,7 @@ def _watch_job(job_id: str, proc: subprocess.Popen, log_fh) -> None:
 def start_background_job(
     command: str,
     *,
-    shell: Literal["powershell", "cmd"] = "powershell",
+    shell: str = "",
     cwd: str | None = None,
     label: str = "",
 ) -> dict[str, Any]:
@@ -86,18 +86,9 @@ def start_background_job(
     job_id = f"job_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
     log_path = LOGS_DIR / f"{job_id}.log"
 
-    if shell == "cmd":
-        argv = ["cmd", "/d", "/c", command]
-    else:
-        argv = [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command,
-        ]
+    argv, norm_sh = pos.build_shell_argv(command, shell or None)
+    if pos.IS_WINDOWS and norm_sh == "powershell":
+        argv[-1] = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + argv[-1]
 
     log_fh = log_path.open("w", encoding="utf-8", errors="replace")
     proc = subprocess.Popen(
@@ -105,14 +96,14 @@ def start_background_job(
         cwd=workdir,
         stdout=log_fh,
         stderr=subprocess.STDOUT,
-        creationflags=CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        **pos.subprocess_popen_kwargs(detached=True, no_window=True),
     )
 
     meta = {
         "id": job_id,
         "label": label or command[:60],
         "command": command,
-        "shell": shell,
+        "shell": norm_sh,
         "cwd": workdir,
         "pid": proc.pid,
         "status": "running",
@@ -164,12 +155,7 @@ def stop_background_job(job_id: str) -> tuple[bool, str]:
 
     pid = item.get("pid")
     if pid:
-        subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"],
-            capture_output=True,
-            text=True,
-            creationflags=CREATE_NO_WINDOW,
-        )
+        pos.terminate_pid(int(pid), force=True)
     _update_job(job_id, status="stopped", finished_at=datetime.now().isoformat(timespec="seconds"))
     security.audit_log("stop_job", f"id={job_id} pid={pid}")
     return True, f"Stopped job {job_id} (pid={pid})"
@@ -179,7 +165,7 @@ def register(mcp) -> None:
     @mcp.tool(annotations=RW, structured_output=False)
     def start_job(
         command: str,
-        shell: Literal["powershell", "cmd"] = "powershell",
+        shell: Literal["", "powershell", "cmd", "bash", "sh"] = "",
         cwd: str | None = None,
         label: str = "",
     ) -> str:

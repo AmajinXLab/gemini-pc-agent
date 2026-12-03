@@ -55,7 +55,7 @@ async def main() -> int:
             check("F-503 git_status", (not err_gs) and "## " in txt_gs, txt_gs.splitlines()[0][:70])
 
             err_gb, txt_gb, _ = await call("git_branch", {"repo_path": str(BASE_DIR), "action": "list"})
-            check("F-503 git_branch list", (not err_gb) and "master" in txt_gb, txt_gb.splitlines()[0][:70])
+            check("F-503 git_branch list", (not err_gb) and ("main" in txt_gb or "master" in txt_gb), txt_gb.splitlines()[0][:70])
 
             err_gd, _, _ = await call("git_diff", {"repo_path": str(BASE_DIR)})
             check("F-503 git_diff", not err_gd, "ok")

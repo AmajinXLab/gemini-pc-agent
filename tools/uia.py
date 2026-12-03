@@ -10,10 +10,15 @@ import json
 import subprocess
 from typing import Any
 
-import pyautogui
 from mcp.types import ToolAnnotations
 
+import platform_os as pos
 import security
+
+try:
+    import pyautogui  # type: ignore
+except (Exception, SystemExit):
+    pyautogui = None
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -99,6 +104,12 @@ $out | ConvertTo-Json -Depth 4 -Compress
 
 
 def _query_ui_elements(window_title: str = "", max_elements: int = 80) -> dict[str, Any]:
+    if not pos.IS_WINDOWS:
+        return {
+            "error": "Windows UI Automation (inspect_ui/click_element) is only available on Windows. "
+            "On Linux, use take_screenshot(grid=True) + mouse_click or browser_* tools.",
+            "elements": [],
+        }
     max_elements = max(5, min(int(max_elements), 250))
     safe_title = window_title.replace("'", "''")
     cmd = (
@@ -184,6 +195,8 @@ def register(mcp) -> None:
         if not match:
             return f"ERROR: UI element matching {name!r} not found in window {data.get('window', '?')!r}"
 
+        if pyautogui is None:
+            return "ERROR: pyautogui is not available in this session."
         cx, cy = int(match["cx"]), int(match["cy"])
         pyautogui.moveTo(cx, cy, duration=0.12)
         pyautogui.click(clicks=2 if double else 1, interval=0.08)

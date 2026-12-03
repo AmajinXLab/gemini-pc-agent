@@ -2,9 +2,9 @@
   <img src="assets/banner.jpg" alt="Gemini PC Agent Banner" width="100%" />
 </p>
 
-# Gemini Web → PC Agent (Windows)
+# Gemini Web → PC Agent (Windows & Linux)
 
-An **MCP (Model Context Protocol) server + offline-first Local Admin Dashboard** that lets **Gemini Web** (`gemini.google.com`) safely control your Windows PC: run shell commands, edit files, inspect Windows UI, automate browsers, manage Git repositories, and bridge external MCP servers — all protected by granular security guardrails.
+An **MCP (Model Context Protocol) server + offline-first Local Admin Dashboard** that lets **Gemini Web** (`gemini.google.com`) safely control your Windows PC or Linux machine: run shell commands, edit files, inspect UI, automate browsers, manage Git repositories, and bridge external MCP servers — all protected by granular security guardrails.
 
 ```
 Gemini Web (gemini.google.com)                 Your Browser (localhost ONLY)
@@ -16,7 +16,7 @@ Tailscale Funnel / Serve (or Cloudflare)       Local Admin Dashboard (admin.py)
 WindowsPCAgent (server.py — 54+ MCP tools) ◄── config.json ──► watchdog.py
         │                                                       (auto-restart + scheduler)
         ▼
-Windows 10/11 Desktop Session + External MCP Hub (mcp_servers.json)
+Windows 10/11 or Linux Desktop/Headless + External MCP Hub (mcp_servers.json)
 ```
 
 ---
@@ -100,16 +100,65 @@ From here you can toggle **Windows Autostart (ON/OFF)**, set **Access Scope** (`
 
 ---
 
+## Quick Start (Linux — Ubuntu / Debian / Mint / Fedora / Arch)
+
+Works on **Linux Desktop (X11 & Wayland)** and **Headless / VPS servers** using the exact same repository.
+
+### 1. Download & Run Setup
+```bash
+git clone https://github.com/AmajinXLab/gemini-pc-agent.git
+cd gemini-pc-agent
+chmod +x setup.sh start.sh new-token.sh
+./setup.sh
+```
+> On Ubuntu/Debian/Linux Mint, ensure `python3-venv` is installed (`sudo apt install -y python3-venv`).
+> For Linux **Desktop** GUI/window/screenshot tools, optionally install:
+> - **X11**: `sudo apt install -y wmctrl xdotool scrot xclip libnotify-bin`
+> - **Wayland**: `sudo apt install -y grim wl-clipboard libnotify-bin`
+
+### 2. Start & Check the Agent
+```bash
+./start.sh --mode tailscale    # permanent Tailscale Funnel URL
+./start.sh --mode cloudflare   # temporary trycloudflare URL
+./start.sh --mode none         # local only (127.0.0.1:8767)
+./start.sh --status            # health check
+./start.sh --stop              # stop all processes cleanly
+```
+
+### 3. Open Local Admin Dashboard (Local or via SSH Tunnel)
+- **Desktop machine**: open **`http://127.0.0.1:8768`** and sign in with `admin-token.txt`.
+- **Headless / remote server**: forward the localhost port safely over SSH:
+  ```bash
+  ssh -L 18768:127.0.0.1:8768 user@your-linux-host
+  ```
+  Then open **`http://127.0.0.1:18768`** in your local browser.
+
+---
+
+## Platform Support Matrix
+
+| Feature Category | Windows 10/11 | Linux X11 | Linux Wayland | Linux Headless / VPS |
+|---|---|---|---|---|
+| Shell, Background Jobs & Scheduler | PowerShell / cmd | `bash` / `sh` | `bash` / `sh` | `bash` / `sh` |
+| Files, Git & External MCP Hub | Full | Full | Full | Full |
+| Admin Dashboard & Guardrails | Full | Full | Full | Full (via SSH tunnel) |
+| Browser Automation (Playwright) | Full | Full | Full | Headless Chromium |
+| Screenshot & Clipboard | Full | `scrot` / `xclip` | `grim` / `wl-paste` | Not applicable (no display) |
+| Window Control / UI Automation | Win32 + .NET UIA | `wmctrl` / `xdotool` | Limited by compositor | Not applicable (no display) |
+| Login Autostart Toggle | Startup Folder | `systemd --user` / `.desktop` | `systemd --user` / `.desktop` | `systemd --user` |
+
+---
+
 ## Useful Commands
 
-| Command | Description |
-|---|---|
-| `powershell -ExecutionPolicy Bypass -File .\start.ps1` | Start / restart agent using `config.json` |
-| `powershell -ExecutionPolicy Bypass -File .\start.ps1 -Status` | Check Watchdog, MCP, Admin & Public health |
-| `powershell -ExecutionPolicy Bypass -File .\start.ps1 -Stop` | Stop MCP server, Admin Dashboard, Watchdog & tunnel |
-| `powershell -ExecutionPolicy Bypass -File .\new-token.ps1 -Force` | Rotate MCP `secret-token.txt` |
-| `powershell -ExecutionPolicy Bypass -File .\new-token.ps1 -Admin -Force` | Rotate Dashboard `admin-token.txt` |
-| `powershell -ExecutionPolicy Bypass -File .\install-shortcuts.ps1` | Create Desktop & Start Menu shortcuts |
+| Windows (`PowerShell`) | Linux (`bash`) | Description |
+|---|---|---|
+| `.\start.ps1` | `./start.sh` | Start / restart agent using `config.json` |
+| `.\start.ps1 -Status` | `./start.sh --status` | Check Watchdog, MCP, Admin & Public health |
+| `.\start.ps1 -Stop` | `./start.sh --stop` | Stop MCP server, Admin Dashboard, Watchdog & tunnel |
+| `.\new-token.ps1 -Force` | `./new-token.sh --force` | Rotate MCP `secret-token.txt` |
+| `.\new-token.ps1 -Admin -Force` | `./new-token.sh --admin --force` | Rotate Dashboard `admin-token.txt` |
+| `.\install-shortcuts.ps1` | — | Create Windows Desktop & Start Menu shortcuts |
 
 ## Verification Tests
 

@@ -19,6 +19,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import platform_os as pos
+
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "config.json"
 
@@ -51,23 +53,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "default_policy": "allow",  # Fase 0 default preserves existing 23 tools; tightened in F2
         "tool_policy": {},
         "path_allowlist": [],
-        "path_denylist": [
-            "C:\\Windows\\System32",
-            "C:\\Program Files",
-            "C:\\Program Files (x86)",
-            ".git",
-            ".ssh",
-            "secret-token.txt",
-            "admin-token.txt",
-            "admin-totp.txt",
-            "WSA-Data",
-        ],
-        "command_denylist_regex": [
-            "(?i)\\bdiskpart\\b",
-            "(?i)\\bcipher\\s+/w",
-            "(?i)\\bformat\\s+[a-z]:",
-            "(?i)Remove-Item\\b.*-Recurse\\b.*[a-z]:\\\\($|\\s|[\"'])",
-        ],
+        "path_denylist": pos.default_path_denylist(),
+        "command_denylist_regex": pos.default_command_denylist_regex(),
         "rate_limit": {
             "per_minute": 60,
             "per_hour": 300,

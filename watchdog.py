@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 import config as cfg
+import platform_os as pos
 
 BASE = Path(__file__).resolve().parent
 LOGS = BASE / "logs"
@@ -43,36 +44,51 @@ DEFAULT_PORT = 8767
 RESTART_DELAY = 5
 HEARTBEAT_INTERVAL = 30
 
-TAILSCALE_EXE = r"C:\Program Files\Tailscale\tailscale.exe"
-CLOUDFLARED_EXE = r"C:\Program Files (x86)\cloudflared\cloudflared.exe"
-
-# Windows creation flags.
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0)
+TAILSCALE_FALLBACKS = (r"C:\Program Files\Tailscale\tailscale.exe",)
+CLOUDFLARED_FALLBACKS = (r"C:\Program Files (x86)\cloudflared\cloudflared.exe",)
 
 # Set from runtime.json at startup.
 PORT = DEFAULT_PORT
+_STOP_REQUESTED = False
+
+
+def _tailscale_bin() -> str | None:
+    return pos.find_binary("tailscale", TAILSCALE_FALLBACKS)
+
+
+def _cloudflared_bin() -> str | None:
+    return pos.find_binary("cloudflared", CLOUDFLARED_FALLBACKS)
+
+
+def _on_stop_signal(_signum, _frame) -> None:
+    global _STOP_REQUESTED
+    _STOP_REQUESTED = True
 
 
 def ignore_console_signals() -> None:
-    """Never die from a console control event.
+    """Protect watchdog from wrapper console teardown on Windows and SIGHUP on Linux."""
+    if pos.IS_WINDOWS:
+        for name in ("SIGINT", "SIGBREAK", "SIGTERM"):
+            sig = getattr(signal, name, None)
+            if sig is None:
+                continue
+            try:
+                signal.signal(sig, signal.SIG_IGN)
+            except (OSError, ValueError):
+                pass
+        return
 
-    The watchdog is launched through `cmd.exe /c ...`, so it shares a console
-    with that wrapper. When the wrapper is torn down (WMI cleanup, logoff,
-    a `taskkill /T` on the wrapper), Windows sends CTRL_C_EVENT to the whole
-    console group - which used to kill the watchdog while the MCP server
-    (created with CREATE_NO_WINDOW) survived. That left the agent running
-    completely unsupervised.
-    """
-    for name in ("SIGINT", "SIGBREAK", "SIGTERM"):
+    for name in ("SIGHUP", "SIGINT"):
         sig = getattr(signal, name, None)
-        if sig is None:
-            continue
-        try:
-            signal.signal(sig, signal.SIG_IGN)
-        except (OSError, ValueError):
-            pass
+        if sig is not None:
+            try:
+                signal.signal(sig, signal.SIG_IGN)
+            except (OSError, ValueError):
+                pass
+    try:
+        signal.signal(signal.SIGTERM, _on_stop_signal)
+    except (OSError, ValueError):
+        pass
 
 
 def log(msg: str) -> None:
@@ -133,39 +149,38 @@ def read_runtime() -> dict:
 def spawn_server(port: int) -> subprocess.Popen:
     # Prefer the project venv: it pins `mcp` to a known-good version, so a
     # system-wide pip upgrade cannot break this agent.
-    venv_python = BASE / ".venv" / "Scripts" / "python.exe"
-    python = str(venv_python) if venv_python.exists() else sys.executable
+    python = str(pos.venv_python(BASE, windowed=False))
     out = open(LOGS / "server.out.log", "a", encoding="utf-8")
     err = open(LOGS / "server.err.log", "a", encoding="utf-8")
     log(f"starting MCP server on port {port} (python: {python})")
-    # The port is passed as argv because env vars are not inherited.
-    # CREATE_NEW_PROCESS_GROUP + CREATE_NO_WINDOW detaches the child from any
-    # console, so a console control event (CTRL_C / logoff) cannot reach it.
-    flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    kwargs = pos.subprocess_popen_kwargs(detached=True, no_window=True)
+    if not pos.IS_WINDOWS:
+        kwargs["env"] = pos.gui_env()
     return subprocess.Popen(
         [python, str(BASE / "server.py"), str(port)],
         cwd=str(BASE),
         stdout=out,
         stderr=err,
-        creationflags=flags,
         close_fds=True,
+        **kwargs,
     )
 
 
 def spawn_admin(port: int) -> subprocess.Popen:
-    venv_python = BASE / ".venv" / "Scripts" / "python.exe"
-    python = str(venv_python) if venv_python.exists() else sys.executable
+    python = str(pos.venv_python(BASE, windowed=False))
     out = open(LOGS / "admin.out.log", "a", encoding="utf-8")
     err = open(LOGS / "admin.err.log", "a", encoding="utf-8")
     log(f"starting admin dashboard on 127.0.0.1:{port} (python: {python})")
-    flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    kwargs = pos.subprocess_popen_kwargs(detached=True, no_window=True)
+    if not pos.IS_WINDOWS:
+        kwargs["env"] = pos.gui_env()
     return subprocess.Popen(
         [python, str(BASE / "admin.py"), str(port)],
         cwd=str(BASE),
         stdout=out,
         stderr=err,
-        creationflags=flags,
         close_fds=True,
+        **kwargs,
     )
 
 
@@ -175,18 +190,20 @@ def spawn_tunnel(mode: str, target: str, port: int, expose: str = "public") -> s
         return None
 
     if mode == "tailscale":
-        if not Path(TAILSCALE_EXE).exists():
+        ts_bin = _tailscale_bin()
+        if not ts_bin:
             log("tailscale executable not found")
             return None
         sub = "serve" if expose == "private" else "funnel"
-        cmd = [TAILSCALE_EXE, sub, "--bg", str(target)]
+        cmd = [ts_bin, sub, "--bg", str(target)]
         log(f"configuring tailscale {sub} -> {target}")
     else:
-        if not Path(CLOUDFLARED_EXE).exists():
+        cf_bin = _cloudflared_bin()
+        if not cf_bin:
             log("cloudflared not found")
             return None
         cmd = [
-            CLOUDFLARED_EXE,
+            cf_bin,
             "tunnel",
             "--no-autoupdate",
             "--url",
@@ -201,22 +218,23 @@ def spawn_tunnel(mode: str, target: str, port: int, expose: str = "public") -> s
         cwd=str(BASE),
         stdout=out,
         stderr=err,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        **pos.subprocess_popen_kwargs(detached=False, no_window=True),
     )
 
 
 def tailscale_funnel_configured(expose: str = "public") -> bool:
     """True when the tailscaled daemon still holds the funnel/serve config."""
-    if not Path(TAILSCALE_EXE).exists():
+    ts_bin = _tailscale_bin()
+    if not ts_bin:
         return False
     sub = "serve" if expose == "private" else "funnel"
     try:
         raw = subprocess.run(
-            [TAILSCALE_EXE, sub, "status", "--json"],
+            [ts_bin, sub, "status", "--json"],
             capture_output=True,
             text=True,
             timeout=20,
-            creationflags=CREATE_NO_WINDOW,
+            **pos.subprocess_popen_kwargs(detached=False, no_window=True),
         )
         if raw.returncode != 0:
             return False
@@ -276,23 +294,18 @@ def _exec_scheduled_task(task: dict) -> None:
         _RUNNING_TASK_IDS.discard(tid)
         return
     try:
+        argv, norm_sh = pos.build_shell_argv(cmd)
+        if pos.IS_WINDOWS and norm_sh == "powershell":
+            argv[-1] = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + argv[-1]
         proc = subprocess.run(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + cmd,
-            ],
+            argv,
             cwd=cwd if Path(cwd).is_dir() else str(BASE),
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=300,
-            creationflags=CREATE_NO_WINDOW,
+            **pos.subprocess_popen_kwargs(no_window=True),
         )
         rc = proc.returncode
         out_tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-1000:]
@@ -444,7 +457,7 @@ def main() -> int:
     last_maint = 0.0
     last_sched = 0.0
 
-    while True:
+    while not _STOP_REQUESTED:
         try:
             # --- MCP server ---
             if server is None or server.poll() is not None:
@@ -504,6 +517,11 @@ def main() -> int:
             log(f"watchdog error: {exc}")
             time.sleep(RESTART_DELAY)
 
+    if _STOP_REQUESTED:
+        log("watchdog received stop signal - terminating children")
+        for child in (server, admin, tunnel):
+            if child is not None and child.poll() is None:
+                pos.terminate_pid(child.pid, force=False)
     return 0
 
 

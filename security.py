@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import config as cfg
+import platform_os as pos
 
 BASE_DIR = Path(__file__).resolve().parent
 LOGS_DIR = BASE_DIR / "logs"
@@ -205,7 +206,18 @@ _APP_ALIASES: dict[str, tuple[str, ...]] = {
     "word": ("winword", "word", "microsoft word"),
     "excel": ("excel", "microsoft excel"),
     "powerpoint": ("powerpnt", "powerpoint", "microsoft powerpoint"),
-    "terminal": ("windowsterminal", "terminal", "powershell", "cmd"),
+    "terminal": (
+        "windowsterminal",
+        "terminal",
+        "powershell",
+        "cmd",
+        "bash",
+        "gnome-terminal",
+        "konsole",
+        "xfce4-terminal",
+        "alacritty",
+        "kitty",
+    ),
 }
 
 _FILE_AND_GIT_TOOLS = {
@@ -254,7 +266,7 @@ _ALWAYS_OK_META_TOOLS = {
     "clipboard_history",
 }
 
-_DRIVE_PATH_RE = re.compile(r"""[A-Za-z]:[\\/][^\s"'`|;&<>]+""")
+_DRIVE_PATH_RE = re.compile(r"""(?<![A-Za-z0-9_])[A-Za-z]:(?:\\|/(?!/))[^\s"'`|;&<>]*""")
 
 
 def get_access_scope(config_data: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -296,13 +308,7 @@ def app_is_allowed(candidate: str, allowed_apps: list[str]) -> bool:
 
 
 def _active_window_title() -> str:
-    try:
-        import pygetwindow as gw
-
-        win = gw.getActiveWindow()
-        return (win.title or "") if win else ""
-    except Exception:
-        return ""
+    return pos.active_window_title()
 
 
 def _path_in_projects(raw_path: str, allowed_projects: list[str]) -> bool:
@@ -324,6 +330,20 @@ def _command_stays_in_projects(command: str, allowed_projects: list[str]) -> tup
         return False, "ERROR: Parent directory traversal ('..') is blocked in project scope mode."
     if re.search(r"(?i)(\$home|\$env:userprofile|%userprofile%)", command):
         return False, "ERROR: Home directory variables are blocked in project scope mode."
+    if not pos.IS_WINDOWS:
+        if re.search(r"(?:^|[\s\"'=:])~(?:/|$|\s)", command) or "${HOME}" in command:
+            return False, "ERROR: Home directory (~ or ${HOME}) is blocked in project scope mode."
+        for m in re.finditer(r"(?:^|[\s\"'=:])(/(?:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)?)", command):
+            idx = m.start(1)
+            if idx >= 2 and command[idx - 2 : idx] == ":/":
+                continue
+            if idx + 1 < len(command) and command[idx + 1] == "/":
+                continue
+            cleaned = m.group(1).rstrip(".,;:)]}")
+            if cleaned == "/dev/null":
+                continue
+            if not _path_in_projects(cleaned, allowed_projects):
+                return False, f"ERROR: Command references path outside allowed_projects: {cleaned}"
     return True, ""
 
 
@@ -680,7 +700,7 @@ def build_impact_preview(tool_name: str, arguments: dict[str, Any]) -> str:
         return f"Moving '{arguments.get('source', '')}' -> '{arguments.get('destination', '')}'"
 
     if tool_name == "run_command":
-        shell = arguments.get("shell", "powershell")
+        shell = arguments.get("shell") or pos.default_shell()
         cmd = str(arguments.get("command", ""))[:180]
         return f"Running {shell}: {cmd}"
 
@@ -1014,6 +1034,7 @@ def load_totp_secret() -> str:
 
 def save_totp_secret(secret_b32: str) -> None:
     TOTP_FILE.write_text(secret_b32.strip(), encoding="utf-8")
+    pos.restrict_file_permissions(TOTP_FILE)
 
 
 def clear_totp_secret() -> None:

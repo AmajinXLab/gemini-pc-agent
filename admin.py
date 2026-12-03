@@ -49,6 +49,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 import config as cfg
+import platform_os as pos
 import security
 from tools import jobs as jobs_mod
 from tools import mcp_bridge as mcp_bridge_mod
@@ -99,7 +100,6 @@ _AUDIT_RE = re.compile(r"^\[([^\]]+)\]\s+(\S+)\s+::\s+(.*)$")
 
 # Resource history ring buffer (last 30 samples for sparklines)
 _SYS_HISTORY: deque[dict[str, Any]] = deque(maxlen=30)
-_LAST_CPU_TIMES: tuple[int, int, int] | None = None
 _LOGIN_FAILS: dict[str, list[float]] = {}
 _SESSION_LAST_SEEN: dict[str, float] = {}
 _PENDING_TOTP_SECRET: str | None = None
@@ -222,80 +222,12 @@ def _require_auth(request: Request, *, mutating: bool = False) -> JSONResponse |
 
 
 # ---------------------------------------------------------------------------
-# System metrics (Win32 ctypes — zero extra dependencies)
+# System metrics (cross-platform via platform_os.py)
 # ---------------------------------------------------------------------------
 
 
-class _FILETIME(ctypes.Structure):
-    _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
-
-
-class _MemStatus(ctypes.Structure):
-    _fields_ = [
-        ("dwLength", ctypes.c_ulong),
-        ("dwMemoryLoad", ctypes.c_ulong),
-        ("ullTotalPhys", ctypes.c_ulonglong),
-        ("ullAvailPhys", ctypes.c_ulonglong),
-        ("ullTotalPageFile", ctypes.c_ulonglong),
-        ("ullAvailPageFile", ctypes.c_ulonglong),
-        ("ullTotalVirtual", ctypes.c_ulonglong),
-        ("ullAvailVirtual", ctypes.c_ulonglong),
-        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-    ]
-
-
-def _ft_to_int(ft: _FILETIME) -> int:
-    return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
-
-
-def _cpu_percent() -> float:
-    global _LAST_CPU_TIMES
-    idle, kernel, user = _FILETIME(), _FILETIME(), _FILETIME()
-    if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
-        return 0.0
-    cur = (_ft_to_int(idle), _ft_to_int(kernel), _ft_to_int(user))
-    prev = _LAST_CPU_TIMES
-    _LAST_CPU_TIMES = cur
-    if prev is None:
-        return 0.0
-    d_idle = cur[0] - prev[0]
-    d_total = (cur[1] - prev[1]) + (cur[2] - prev[2])
-    if d_total <= 0:
-        return 0.0
-    busy = max(0.0, min(100.0, (1.0 - d_idle / d_total) * 100.0))
-    return round(busy, 1)
-
-
 def _collect_system_sample() -> dict[str, Any]:
-    mem = _MemStatus()
-    mem.dwLength = ctypes.sizeof(_MemStatus)
-    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
-
-    ram_total_gb = round(mem.ullTotalPhys / 1024**3, 2)
-    ram_free_gb = round(mem.ullAvailPhys / 1024**3, 2)
-    ram_used_pct = int(mem.dwMemoryLoad)
-
-    disks: dict[str, dict[str, Any]] = {}
-    for drive in ("C:\\", "D:\\", "E:\\"):
-        if os.path.exists(drive):
-            try:
-                du = shutil.disk_usage(drive)
-                disks[drive[0]] = {
-                    "total_gb": round(du.total / 1024**3, 1),
-                    "free_gb": round(du.free / 1024**3, 1),
-                    "used_pct": round((du.used / du.total) * 100, 1) if du.total else 0.0,
-                }
-            except OSError:
-                pass
-
-    sample = {
-        "ts": datetime.now().isoformat(timespec="seconds"),
-        "cpu_pct": _cpu_percent(),
-        "ram_pct": ram_used_pct,
-        "ram_total_gb": ram_total_gb,
-        "ram_free_gb": ram_free_gb,
-        "disks": disks,
-    }
+    sample = pos.collect_system_sample()
     _SYS_HISTORY.append(
         {
             "ts": sample["ts"],
@@ -343,12 +275,11 @@ def _public_base_url() -> str | None:
 
 
 def _autostart_shortcut_path() -> Path:
-    appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Gemini PC Agent.lnk"
+    return Path(pos.autostart_status(BASE_DIR)["path"])
 
 
 def _autostart_enabled() -> bool:
-    return _autostart_shortcut_path().exists()
+    return bool(pos.autostart_status(BASE_DIR)["enabled"])
 
 
 def _build_status_payload(*, include_public: bool = False) -> dict[str, Any]:
@@ -1320,13 +1251,15 @@ async def api_commands_rerun(request: Request) -> JSONResponse:
     except Exception:
         return JSONResponse({"error": "invalid_json"}, status_code=400)
     command = str(body.get("command", "")).strip()
-    shell = str(body.get("shell", "powershell")).lower()
+    shell = str(body.get("shell") or pos.default_shell()).lower()
     cwd = body.get("cwd") or None
     if not command:
         return JSONResponse({"error": "command is required"}, status_code=400)
+    if shell not in ("powershell", "cmd", "bash", "sh"):
+        shell = pos.default_shell()
     try:
         meta = jobs_mod.start_background_job(
-            command, shell="cmd" if shell == "cmd" else "powershell", cwd=cwd, label=f"rerun:{command[:45]}"
+            command, shell=shell, cwd=cwd, label=f"rerun:{command[:45]}"
         )
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -1375,16 +1308,16 @@ async def api_export_obsidian(request: Request) -> JSONResponse:
 
 
 async def api_autostart_get(request: Request) -> JSONResponse:
-    """F-601: Check whether Windows logon autostart shortcut is installed."""
+    """F-601: Check whether OS login autostart is installed."""
     err = _require_auth(request)
     if err:
         return err
-    p = _autostart_shortcut_path()
-    return JSONResponse({"enabled": p.exists(), "path": str(p)})
+    st = await asyncio.to_thread(pos.autostart_status, BASE_DIR)
+    return JSONResponse({"enabled": st["enabled"], "path": st["path"], "backend": st["backend"]})
 
 
 async def api_autostart_post(request: Request) -> JSONResponse:
-    """F-601: Enable or disable Windows logon autostart shortcut cleanly."""
+    """F-601: Enable or disable OS login autostart cleanly."""
     err = _require_auth(request, mutating=True)
     if err:
         return err
@@ -1393,25 +1326,14 @@ async def api_autostart_post(request: Request) -> JSONResponse:
     except Exception:
         return JSONResponse({"error": "invalid_json"}, status_code=400)
     enabled = bool(body.get("enabled", False))
-    script = str(BASE_DIR / "install-autostart.ps1")
-    flag = "-Install" if enabled else "-Uninstall"
-    proc = await asyncio.to_thread(
-        subprocess.run,
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, flag],
-        cwd=str(BASE_DIR),
-        capture_output=True,
-        text=True,
-        timeout=20,
-        creationflags=CREATE_NO_WINDOW,
-    )
-    actual = _autostart_enabled()
-    _audit("admin_autostart", f"requested={enabled} actual={actual} rc={proc.returncode}")
-    if proc.returncode != 0 or actual != enabled:
+    res = await asyncio.to_thread(pos.set_autostart, BASE_DIR, enabled)
+    _audit("admin_autostart", f"requested={enabled} actual={res.get('enabled')} backend={res.get('backend')}")
+    if not res.get("ok"):
         return JSONResponse(
-            {"error": (proc.stderr or proc.stdout or "Failed to update autostart").strip(), "enabled": actual},
+            {"error": res.get("error") or "Failed to update autostart", "enabled": bool(res.get("enabled"))},
             status_code=500,
         )
-    return JSONResponse({"ok": True, "enabled": actual, "path": str(_autostart_shortcut_path())})
+    return JSONResponse({"ok": True, "enabled": bool(res["enabled"]), "path": res["path"], "backend": res.get("backend")})
 
 
 async def api_apps_open(request: Request) -> JSONResponse:
@@ -1419,22 +1341,7 @@ async def api_apps_open(request: Request) -> JSONResponse:
     err = _require_auth(request)
     if err:
         return err
-
-    def _scan():
-        import pygetwindow as gw
-
-        seen: list[str] = []
-        for w in gw.getAllWindows():
-            title = (w.title or "").strip()
-            if not title or len(title) < 2:
-                continue
-            # Extract rightmost app segment after ' - ' when present (e.g. 'Doc - Google Chrome' -> 'Google Chrome')
-            app_label = title.split(" - ")[-1].strip() if " - " in title else title
-            if app_label and app_label not in seen:
-                seen.append(app_label)
-        return seen[:40]
-
-    apps = await asyncio.to_thread(_scan)
+    apps = await asyncio.to_thread(pos.open_apps_summary, 40)
     return JSONResponse({"apps": apps})
 
 
@@ -1523,19 +1430,31 @@ async def api_control_emergency(request: Request) -> JSONResponse:
             {
                 "ok": True,
                 "dry_run": True,
-                "actions": ["rotate secret-token.txt", "tailscale funnel --https=443 off", "start.ps1 -Stop"],
+                "actions": [
+                    "rotate secret-token.txt",
+                    "tailscale funnel --https=443 off",
+                    "start.ps1 -Stop" if pos.IS_WINDOWS else "start.sh --stop",
+                ],
             }
         )
 
-    ps_cmd = (
-        f"& '{BASE_DIR / 'new-token.ps1'}' -Force | Out-Null; "
-        f"& '{BASE_DIR / 'start.ps1'}' -Stop | Out-Null"
-    )
-    subprocess.Popen(
-        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
-        cwd=str(BASE_DIR),
-        creationflags=CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-    )
+    popen_kw = pos.subprocess_popen_kwargs(detached=True, no_window=True)
+    if pos.IS_WINDOWS:
+        ps_cmd = (
+            f"& '{BASE_DIR / 'new-token.ps1'}' -Force | Out-Null; "
+            f"& '{BASE_DIR / 'start.ps1'}' -Stop | Out-Null"
+        )
+        subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+            cwd=str(BASE_DIR),
+            **popen_kw,
+        )
+    else:
+        sh_cmd = (
+            f"'{BASE_DIR / 'new-token.sh'}' --force >/dev/null 2>&1; "
+            f"'{BASE_DIR / 'start.sh'}' --stop >/dev/null 2>&1"
+        )
+        subprocess.Popen(["/bin/bash", "-lc", sh_cmd], cwd=str(BASE_DIR), **popen_kw)
     return JSONResponse(
         {
             "ok": True,
@@ -1553,24 +1472,30 @@ async def api_control(request: Request) -> JSONResponse:
         return JSONResponse({"error": "invalid_action"}, status_code=400)
 
     _audit("admin_control", f"action={action}")
-    ps_script = str(BASE_DIR / "start.ps1")
+    popen_kw = pos.subprocess_popen_kwargs(detached=True, no_window=True)
 
-    if action == "stop":
-        # Detached stop so HTTP response returns cleanly before admin exits.
+    if pos.IS_WINDOWS:
+        ps_script = str(BASE_DIR / "start.ps1")
+        if action == "stop":
+            subprocess.Popen(
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script, "-Stop"],
+                cwd=str(BASE_DIR),
+                **popen_kw,
+            )
+            return JSONResponse({"ok": True, "action": "stop", "message": "Stopping agent & dashboard..."})
         subprocess.Popen(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script, "-Stop"],
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script],
             cwd=str(BASE_DIR),
-            creationflags=CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            **popen_kw,
         )
-        return JSONResponse({"ok": True, "action": "stop", "message": "Stopping agent & dashboard..."})
+        return JSONResponse({"ok": True, "action": action, "message": f"Triggered {action} via start.ps1..."})
 
-    # Both start and restart run start.ps1 detached (it stops old processes and starts fresh from config.json).
-    subprocess.Popen(
-        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script],
-        cwd=str(BASE_DIR),
-        creationflags=CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-    )
-    return JSONResponse({"ok": True, "action": action, "message": f"Triggered {action} via start.ps1..."})
+    sh_script = str(BASE_DIR / "start.sh")
+    if action == "stop":
+        subprocess.Popen(["/bin/bash", sh_script, "--stop"], cwd=str(BASE_DIR), **popen_kw)
+        return JSONResponse({"ok": True, "action": "stop", "message": "Stopping agent & dashboard..."})
+    subprocess.Popen(["/bin/bash", sh_script], cwd=str(BASE_DIR), **popen_kw)
+    return JSONResponse({"ok": True, "action": action, "message": f"Triggered {action} via start.sh..."})
 
 
 async def api_events(request: Request):

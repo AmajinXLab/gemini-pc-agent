@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import urllib.request
 from datetime import datetime
@@ -11,9 +12,9 @@ from typing import Any, Literal
 
 from mcp.server.fastmcp import Image
 from mcp.types import ToolAnnotations
-from PIL import ImageGrab
 
 import config as cfg
+import platform_os as pos
 import security
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -80,15 +81,28 @@ def send_windows_toast(title: str, message: str) -> tuple[bool, str]:
     return False, (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
 
 
+def send_linux_notification(title: str, message: str) -> tuple[bool, str]:
+    ns = shutil.which("notify-send")
+    if not ns:
+        return False, "notify-send is not installed on Linux"
+    proc = subprocess.run(
+        [ns, title[:120], message[:400]],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        env=pos.gui_env(),
+    )
+    if proc.returncode == 0:
+        return True, "Linux desktop notification sent"
+    return False, (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
+
+
 def send_notification(title: str, message: str, channel: str = "auto") -> tuple[bool, str]:
     provider = channel.lower()
     if provider == "auto":
         provider = str(cfg.get("features.notifications.provider", "windows") or "windows").lower()
         if provider == "none":
             provider = "windows"
-
-    if provider == "windows":
-        return send_windows_toast(title, message)
 
     if provider == "ntfy":
         topic = str(cfg.get("features.notifications.topic", "") or "").strip()
@@ -104,6 +118,11 @@ def send_notification(title: str, message: str, channel: str = "auto") -> tuple[
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status < 300, f"ntfy status={resp.status}"
 
+    if provider in ("windows", "linux", "desktop"):
+        if pos.IS_WINDOWS:
+            return send_windows_toast(title, message)
+        return send_linux_notification(title, message)
+
     return False, f"Unsupported notification channel: {provider}"
 
 
@@ -112,9 +131,9 @@ def register(mcp) -> None:
     def notify_user(
         title: str,
         message: str,
-        channel: Literal["auto", "windows", "ntfy"] = "auto",
+        channel: Literal["auto", "windows", "linux", "desktop", "ntfy"] = "auto",
     ) -> str:
-        """Send a desktop notification (Windows Toast or ntfy) to alert the user."""
+        """Send a desktop notification (Windows Toast, Linux notify-send, or ntfy) to alert the user."""
         security.audit_log("notify_user", f"channel={channel} title={title!r}")
         try:
             ok, detail = send_notification(title, message, channel=channel)
@@ -157,11 +176,33 @@ def register(mcp) -> None:
 
     @mcp.tool(annotations=RO, structured_output=False)
     def clipboard_image() -> Image:
-        """Capture an image currently stored on the Windows clipboard so you can see it."""
-        grabbed = ImageGrab.grabclipboard()
-        if grabbed is None or isinstance(grabbed, list):
-            raise RuntimeError("No bitmap image currently on the Windows clipboard.")
+        """Capture an image currently stored on the desktop clipboard so you can see it."""
         SHOTS_DIR.mkdir(parents=True, exist_ok=True)
         out = SHOTS_DIR / f"clip_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
-        grabbed.save(out, format="PNG")
+        if pos.IS_WINDOWS:
+            from PIL import ImageGrab
+
+            grabbed = ImageGrab.grabclipboard()
+            if grabbed is None or isinstance(grabbed, list):
+                raise RuntimeError("No bitmap image currently on the Windows clipboard.")
+            grabbed.save(out, format="PNG")
+            return Image(path=str(out), format="png")
+
+        env = pos.gui_env()
+        info = pos.detect_display_env()
+        if info["session_type"] == "headless":
+            raise RuntimeError("clipboard_image requires an active X11 or Wayland display.")
+        cmd = None
+        if info["session_type"] == "wayland" and shutil.which("wl-paste"):
+            cmd = ["wl-paste", "--type", "image/png"]
+        elif shutil.which("xclip"):
+            cmd = ["xclip", "-selection", "clipboard", "-t", "image/png", "-o"]
+        elif shutil.which("wl-paste"):
+            cmd = ["wl-paste", "--type", "image/png"]
+        if not cmd:
+            raise RuntimeError("Install xclip (X11) or wl-clipboard (Wayland) to capture clipboard images on Linux.")
+        proc = subprocess.run(cmd, capture_output=True, timeout=10, env=env)
+        if proc.returncode != 0 or not proc.stdout:
+            raise RuntimeError("No PNG image currently on the Linux clipboard.")
+        out.write_bytes(proc.stdout)
         return Image(path=str(out), format="png")

@@ -26,9 +26,21 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import config as cfg
+import platform_os as pos
+import security
+
+pos.ensure_display_env()
+
+try:
+    import pyautogui  # type: ignore
+
+    pyautogui.FAILSAFE = False
+    pyautogui.PAUSE = 0.05
+except (Exception, SystemExit):  # pragma: no cover - headless Linux or missing python3-tk
+    pyautogui = None
+
 import anyio
-import pyautogui
-import pygetwindow as gw
 import pyperclip
 import uvicorn
 from mcp.server.fastmcp import FastMCP, Image
@@ -40,8 +52,6 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-import config as cfg
-import security
 from tools import browser as _tools_browser
 from tools import files_ext as _tools_files_ext
 from tools import git_tools as _tools_git
@@ -89,9 +99,6 @@ except Exception:  # pragma: no cover
 MAX_OUTPUT_CHARS = 50_000
 COMMAND_TIMEOUT_DEFAULT = 120
 COMMAND_TIMEOUT_MAX = 900
-
-pyautogui.FAILSAFE = False
-pyautogui.PAUSE = 0.05
 
 # --------------------------------------------------------------------------
 # MCP server
@@ -227,14 +234,23 @@ def _clip(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     return text[:limit] + f"\n... [truncated {dropped} chars]"
 
 
-def _require_session() -> None:
-    """Fail loudly if the process has no interactive desktop.
+def _require_pyautogui():
+    if pyautogui is None:
+        raise RuntimeError(
+            "GUI automation (pyautogui) is unavailable in this session "
+            "(ensure X11/Wayland display or python3-tk/xauth is configured)."
+        )
+    return pyautogui
 
-    SESSIONNAME is not always exported into the environment, so we ask Windows
-    directly: the current process must sit in the same session as the console
-    (the session that owns the visible desktop / explorer.exe).
-    """
-    import ctypes
+
+def _require_session() -> None:
+    """Fail loudly if the process has no interactive desktop."""
+    if not pos.IS_WINDOWS:
+        disp = pos.ensure_display_env()
+        if disp["session_type"] == "headless":
+            raise RuntimeError("No graphical display (X11/Wayland) available for GUI control.")
+        return
+
     from ctypes import wintypes
 
     k32 = ctypes.windll.kernel32
@@ -258,7 +274,7 @@ def _require_session() -> None:
 
     # Final proof: can we actually capture the screen?
     try:
-        pyautogui.screenshot()
+        _require_pyautogui().screenshot()
     except Exception as exc:
         raise RuntimeError(
             f"No interactive desktop available for GUI control: {exc}. "
@@ -277,7 +293,7 @@ def _require_session() -> None:
 )
 def run_command(
     command: str,
-    shell: Literal["powershell", "cmd"] = "powershell",
+    shell: Literal["", "powershell", "cmd", "bash", "sh"] = "",
     timeout: int = COMMAND_TIMEOUT_DEFAULT,
     cwd: str | None = None,
 ) -> str:
@@ -285,7 +301,7 @@ def run_command(
 
     Args:
         command: The command line to run.
-        shell: "powershell" (default) or "cmd".
+        shell: Optional shell ("powershell"/"cmd" on Windows; "bash"/"sh" on Linux; empty = OS default).
         timeout: Seconds to wait before killing the process (max 900).
         cwd: Optional working directory.
     """
@@ -294,22 +310,10 @@ def run_command(
     if not Path(workdir).is_dir():
         return f"ERROR: working directory does not exist: {workdir}"
 
-    _log("run_command", f"shell={shell} cwd={workdir} cmd={command!r}")
-
-    if shell == "cmd":
-        argv = ["cmd", "/d", "/c", command]
-        prefix = ""
-    else:
-        argv = [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command,
-        ]
-        prefix = ""
+    argv, norm_sh = pos.build_shell_argv(command, shell or None)
+    if pos.IS_WINDOWS and norm_sh == "powershell":
+        argv[-1] = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + argv[-1]
+    _log("run_command", f"shell={norm_sh} cwd={workdir} cmd={command!r}")
 
     started = time.time()
     try:
@@ -318,14 +322,14 @@ def run_command(
             cwd=workdir,
             capture_output=True,
             timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            **pos.subprocess_popen_kwargs(no_window=True),
         )
     except subprocess.TimeoutExpired as exc:
         out = security.sanitize_output((exc.stdout or b"").decode("utf-8", "replace"))
         err = security.sanitize_output((exc.stderr or b"").decode("utf-8", "replace"))
         return (
             f"TIMEOUT after {timeout}s (process killed)\n"
-            f"--- stdout ---\n{_clip(prefix + out)}\n--- stderr ---\n{_clip(err)}"
+            f"--- stdout ---\n{_clip(out)}\n--- stderr ---\n{_clip(err)}"
         )
     except Exception as exc:  # pragma: no cover
         return f"ERROR: failed to launch command: {exc}"
@@ -336,7 +340,7 @@ def run_command(
     return (
         f"exit_code: {proc.returncode}\n"
         f"elapsed: {elapsed:.2f}s\n"
-        f"--- stdout ---\n{_clip(prefix + out)}\n"
+        f"--- stdout ---\n{_clip(out)}\n"
         f"--- stderr ---\n{_clip(err)}"
     )
 
@@ -346,72 +350,36 @@ def get_system_info() -> str:
     """Get OS, CPU, RAM, disk and session information about this PC."""
     import platform
 
-    class _MemStatus(ctypes.Structure):
-        _fields_ = [
-            ("dwLength", ctypes.c_ulong),
-            ("dwMemoryLoad", ctypes.c_ulong),
-            ("ullTotalPhys", ctypes.c_ulonglong),
-            ("ullAvailPhys", ctypes.c_ulonglong),
-            ("ullTotalPageFile", ctypes.c_ulonglong),
-            ("ullAvailPageFile", ctypes.c_ulonglong),
-            ("ullTotalVirtual", ctypes.c_ulonglong),
-            ("ullAvailVirtual", ctypes.c_ulonglong),
-            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-        ]
-
-    mem = _MemStatus()
-    mem.dwLength = ctypes.sizeof(_MemStatus)
-    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
-
-    total_gb = mem.ullTotalPhys / 1024**3
-    free_gb = mem.ullAvailPhys / 1024**3
-
-    disk = shutil.disk_usage("C:\\")
-    try:
-        import psutil  # type: ignore
-
-        cpu_pct = psutil.cpu_percent(interval=0.2)
-        procs = len(psutil.pids())
-    except Exception:
-        cpu_pct = "n/a"
-        procs = "n/a"
+    sample = pos.collect_system_sample()
+    disp = pos.detect_display_env()
+    user = os.environ.get("USERNAME") or os.environ.get("USER") or "?"
+    session = os.environ.get("SESSIONNAME") or disp["session_type"]
+    disk_lines = ", ".join(
+        f"{k}: {v['free_gb']}/{v['total_gb']} GB free" for k, v in (sample.get("disks") or {}).items()
+    )
+    procs = len(pos.list_processes(limit=200))
 
     return (
         f"hostname: {platform.node()}\n"
         f"os: {platform.platform()}\n"
         f"python: {sys.version.split()[0]}\n"
-        f"cpu_cores: {os.cpu_count()}  cpu_usage: {cpu_pct}\n"
-        f"ram: {total_gb:.1f} GB total / {free_gb:.1f} GB free ({mem.dwMemoryLoad}% used)\n"
-        f"disk_c: {disk.total / 1024**3:.1f} GB total / {disk.free / 1024**3:.1f} GB free\n"
-        f"user: {os.environ.get('USERNAME', '?')}  session: {os.environ.get('SESSIONNAME', 'none')}\n"
+        f"cpu_cores: {os.cpu_count()}  cpu_usage: {sample['cpu_pct']}%\n"
+        f"ram: {sample['ram_total_gb']:.1f} GB total / {sample['ram_free_gb']:.1f} GB free ({sample['ram_pct']}% used)\n"
+        f"disks: {disk_lines or 'n/a'}\n"
+        f"user: {user}  session: {session}\n"
         f"processes: {procs}\n"
-        f"now: {datetime.now().isoformat(timespec='seconds')}"
+        f"now: {sample['ts']}"
     )
 
 
 @mcp.tool(annotations=RO, structured_output=False)
 def list_processes(name_filter: str = "") -> str:
     """List running processes, optionally filtered by a case-insensitive name fragment."""
-    _require_session()
-    out = subprocess.run(
-        ["tasklist", "/FO", "CSV", "/NH"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ).stdout
-    rows = []
-    needle = name_filter.lower().strip()
-    for line in out.splitlines():
-        if not line.strip():
-            continue
-        if needle and needle not in line.lower():
-            continue
-        rows.append(line)
-    if not rows:
+    procs = pos.list_processes(name_filter=name_filter, limit=200)
+    if not procs:
         return "No matching processes."
-    return "\n".join(rows[:200]) + f"\n[total shown: {len(rows)}]"
+    rows = [f"pid={p['pid']:<7d} mem={p['mem_kb']:>8d}KB  {p['name']}  {p['cmd']}" for p in procs]
+    return "\n".join(rows) + f"\n[total shown: {len(rows)}]"
 
 
 @mcp.tool(
@@ -421,17 +389,8 @@ def list_processes(name_filter: str = "") -> str:
 def kill_process(pid: int, force: bool = True) -> str:
     """Terminate a running process by PID."""
     _log("kill_process", f"pid={pid} force={force}")
-    args = ["taskkill", "/PID", str(pid), "/T"]
-    if force:
-        args.append("/F")
-    proc = subprocess.run(
-        args,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    return f"exit={proc.returncode}\n{proc.stdout.strip()}\n{proc.stderr.strip()}".strip()
+    ok, msg = pos.terminate_pid(int(pid), force=force)
+    return f"OK: {msg}" if ok else f"ERROR: {msg}"
 
 
 @mcp.tool(
@@ -448,17 +407,20 @@ def open_application(target: str, arguments: str = "") -> str:
     _log("open_application", f"target={target!r} args={arguments!r}")
     try:
         if arguments:
-            argv = [target, *shlex.split(arguments, posix=False)]
-            proc = subprocess.Popen(
-                argv,
-                shell=False,
-                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
-            )
+            argv = [shutil.which(target) or target, *shlex.split(arguments, posix=not pos.IS_WINDOWS)]
+            kw = pos.subprocess_popen_kwargs(detached=True, no_window=False)
+            if not pos.IS_WINDOWS:
+                kw["env"] = pos.gui_env()
+                kw["stdout"] = subprocess.DEVNULL
+                kw["stderr"] = subprocess.DEVNULL
+            else:
+                kw["creationflags"] = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+            proc = subprocess.Popen(argv, shell=False, **kw)
             time.sleep(1.0)
             return f"launched pid={proc.pid}: {target} {arguments}".strip()
-        os.startfile(target)
+        ok, msg = pos.open_application(target)
         time.sleep(1.0)
-        return f"launched: {target}"
+        return msg if ok else f"ERROR: {msg}"
     except Exception as exc:
         return f"ERROR: {exc}"
 
@@ -702,22 +664,7 @@ def move_path(source: str, destination: str, overwrite: bool = False) -> str:
 
 def _list_monitors() -> list[tuple[int, int, int, int]]:
     """Return list of (left, top, right, bottom) for all connected monitors."""
-    from ctypes import wintypes
-
-    monitors: list[tuple[int, int, int, int]] = []
-
-    class _RECT(ctypes.Structure):
-        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
-
-    cb_type = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(_RECT), wintypes.LPARAM)
-
-    def _cb(_hmon, _hdc, lprect, _lparam):
-        r = lprect.contents
-        monitors.append((r.left, r.top, r.right, r.bottom))
-        return 1
-
-    ctypes.windll.user32.EnumDisplayMonitors(0, 0, cb_type(_cb), 0)
-    return monitors
+    return pos.list_monitors()
 
 
 def _draw_coord_grid(img, origin_x: int = 0, origin_y: int = 0, step: int = 200):
@@ -756,29 +703,33 @@ def take_screenshot(
         max_width: Optional max width in pixels to downscale (0 = original resolution).
     """
     from PIL import Image as PILImage
-    from PIL import ImageGrab
 
     _require_session()
     origin_x, origin_y = 0, 0
 
     if window_title.strip():
         needle = window_title.strip().lower()
-        target_win = next((w for w in gw.getAllWindows() if w.title and needle in w.title.lower()), None)
+        target_win = next((w for w in pos.list_windows() if needle in (w.get("title") or "").lower()), None)
         if not target_win:
             raise ValueError(f"No window matching {window_title!r}")
-        bbox = (target_win.left, target_win.top, target_win.left + target_win.width, target_win.top + target_win.height)
-        origin_x, origin_y = target_win.left, target_win.top
-        img = ImageGrab.grab(bbox=bbox, all_screens=True)
+        bbox = (
+            target_win["left"],
+            target_win["top"],
+            target_win["left"] + target_win["width"],
+            target_win["top"] + target_win["height"],
+        )
+        origin_x, origin_y = target_win["left"], target_win["top"]
+        img = pos.take_screenshot_pil(bbox=bbox, all_screens=True)
     elif region.strip():
         parts = [int(p.strip()) for p in region.split(",")]
         if len(parts) != 4:
             raise ValueError("region must be 'x,y,w,h'")
         rx, ry, rw, rh = parts
         origin_x, origin_y = rx, ry
-        img = ImageGrab.grab(bbox=(rx, ry, rx + rw, ry + rh), all_screens=True)
+        img = pos.take_screenshot_pil(bbox=(rx, ry, rx + rw, ry + rh), all_screens=True)
     elif monitor is not None:
         if monitor == 0:
-            img = ImageGrab.grab(all_screens=True)
+            img = pos.take_screenshot_pil(all_screens=True)
         else:
             mons = _list_monitors()
             idx = int(monitor) - 1
@@ -786,9 +737,9 @@ def take_screenshot(
                 raise ValueError(f"Monitor {monitor} not found (available: 1..{len(mons)})")
             bbox = mons[idx]
             origin_x, origin_y = bbox[0], bbox[1]
-            img = ImageGrab.grab(bbox=bbox, all_screens=True)
+            img = pos.take_screenshot_pil(bbox=bbox, all_screens=True)
     else:
-        img = pyautogui.screenshot()
+        img = pos.take_screenshot_pil(all_screens=False)
 
     if grid:
         img = _draw_coord_grid(img.convert("RGB"), origin_x=origin_x, origin_y=origin_y)
@@ -812,9 +763,10 @@ def take_screenshot(
 @mcp.tool(annotations=RO, structured_output=False)
 def get_screen_info() -> str:
     """Get screen resolution and current mouse cursor position."""
-    w, h = pyautogui.size()
-    x, y = pyautogui.position()
-    return f"resolution: {w}x{h}\ncursor: {x},{y}\nprimary_screen_bounds: {pyautogui.onScreen(x, y)}"
+    pg = _require_pyautogui()
+    w, h = pg.size()
+    x, y = pg.position()
+    return f"resolution: {w}x{h}\ncursor: {x},{y}\nprimary_screen_bounds: {pg.onScreen(x, y)}"
 
 
 # --------------------------------------------------------------------------
@@ -829,10 +781,11 @@ def get_screen_info() -> str:
 def mouse_move(x: int, y: int, duration: float = 0.25) -> str:
     """Move the mouse cursor to an absolute screen coordinate."""
     _require_session()
-    w, h = pyautogui.size()
+    pg = _require_pyautogui()
+    w, h = pg.size()
     x = max(0, min(int(x), w - 1))
     y = max(0, min(int(y), h - 1))
-    pyautogui.moveTo(x, y, duration=max(0.0, float(duration)))
+    pg.moveTo(x, y, duration=max(0.0, float(duration)))
     _log("mouse_move", f"to {x},{y}")
     return f"cursor now at {x},{y} (screen {w}x{h})"
 
@@ -858,12 +811,13 @@ def mouse_click(
         double: Set true for a double-click.
     """
     _require_session()
+    pg = _require_pyautogui()
     if x is not None and y is not None:
-        pyautogui.moveTo(int(x), int(y), duration=0.15)
-    pyautogui.click(button=button, clicks=int(clicks), double=bool(double), interval=0.08)
-    pos = pyautogui.position()
-    _log("mouse_click", f"button={button} clicks={clicks} at {pos[0]},{pos[1]}")
-    return f"clicked {button} at {pos[0]},{pos[1]}"
+        pg.moveTo(int(x), int(y), duration=0.15)
+    pg.click(button=button, clicks=int(clicks), double=bool(double), interval=0.08)
+    pos_xy = pg.position()
+    _log("mouse_click", f"button={button} clicks={clicks} at {pos_xy[0]},{pos_xy[1]}")
+    return f"clicked {button} at {pos_xy[0]},{pos_xy[1]}"
 
 
 @mcp.tool(
@@ -880,8 +834,9 @@ def mouse_drag(
 ) -> str:
     """Press, drag and release the mouse between two coordinates."""
     _require_session()
-    pyautogui.moveTo(int(start_x), int(start_y), duration=0.15)
-    pyautogui.dragTo(int(end_x), int(end_y), duration=max(0.1, float(duration)), button=button)
+    pg = _require_pyautogui()
+    pg.moveTo(int(start_x), int(start_y), duration=0.15)
+    pg.dragTo(int(end_x), int(end_y), duration=max(0.1, float(duration)), button=button)
     _log("mouse_drag", f"({start_x},{start_y}) -> ({end_x},{end_y}) button={button}")
     return f"dragged ({start_x},{start_y}) -> ({end_x},{end_y})"
 
@@ -893,9 +848,10 @@ def mouse_drag(
 def mouse_scroll(clicks: int, x: int | None = None, y: int | None = None) -> str:
     """Scroll the mouse wheel. Positive clicks scroll up, negative scrolls down."""
     _require_session()
+    pg = _require_pyautogui()
     if x is not None and y is not None:
-        pyautogui.moveTo(int(x), int(y), duration=0.1)
-    pyautogui.scroll(int(clicks))
+        pg.moveTo(int(x), int(y), duration=0.1)
+    pg.scroll(int(clicks))
     _log("mouse_scroll", f"clicks={clicks}")
     return f"scrolled {clicks} clicks"
 
@@ -945,6 +901,7 @@ def type_text(text: str, use_clipboard: bool = True, press_enter: bool = False) 
         press_enter: Press Enter afterwards.
     """
     _require_session()
+    pg = _require_pyautogui()
     _log("type_text", f"len={len(text)} clipboard={use_clipboard}")
     if use_clipboard:
         previous = None
@@ -953,7 +910,7 @@ def type_text(text: str, use_clipboard: bool = True, press_enter: bool = False) 
         except Exception:
             previous = None
         pyperclip.copy(text)
-        pyautogui.hotkey("ctrl", "v")
+        pg.hotkey("ctrl", "v")
         time.sleep(0.25)
         if previous is not None:
             try:
@@ -961,9 +918,9 @@ def type_text(text: str, use_clipboard: bool = True, press_enter: bool = False) 
             except Exception:
                 pass
     else:
-        pyautogui.typewrite(text, interval=0.01)
+        pg.typewrite(text, interval=0.01)
     if press_enter:
-        pyautogui.press("enter")
+        pg.press("enter")
     return f"typed {len(text)} characters" + (" + enter" if press_enter else "")
 
 
@@ -978,15 +935,16 @@ def press_key(key: str) -> str:
     "ctrl+shift+t", "alt+tab").
     """
     _require_session()
+    pg = _require_pyautogui()
     raw = key.strip()
     _log("press_key", raw)
     if "+" in raw:
         parts = [p.strip().lower() for p in raw.split("+") if p.strip()]
         mapped = [_KEY_ALIASES.get(p, p) for p in parts]
-        pyautogui.hotkey(*mapped)
+        pg.hotkey(*mapped)
         return f"pressed hotkey: {raw} -> {mapped}"
     single = _KEY_ALIASES.get(raw.lower(), raw.lower())
-    pyautogui.press(single)
+    pg.press(single)
     return f"pressed key: {raw} -> {single}"
 
 
@@ -1025,18 +983,17 @@ def list_windows(title_filter: str = "") -> str:
     scope = security.get_access_scope()
     filter_by_apps = scope["mode"] in ("app", "combined") and bool(scope["allowed_apps"])
     rows = []
-    for win in gw.getAllWindows():
-        if not win.title:
+    active_title = pos.active_window_title()
+    for win in pos.list_windows():
+        title = win.get("title") or ""
+        if not title:
             continue
-        if filter_by_apps and not security.app_is_allowed(win.title, scope["allowed_apps"]):
+        if filter_by_apps and not security.app_is_allowed(title, scope["allowed_apps"]):
             continue
-        if needle and needle not in win.title.lower():
+        if needle and needle not in title.lower():
             continue
-        try:
-            active = "ACTIVE" if win.isActive else ""
-        except Exception:
-            active = ""
-        rows.append(f"handle=0x{win._hWnd:08X}  {active:6s}  {win.title}")
+        active = "ACTIVE" if active_title and title == active_title else ""
+        rows.append(f"handle={win['id']}  {active:6s}  {title}")
     if not rows:
         return "No matching windows."
     return "\n".join(rows[:200])
@@ -1049,18 +1006,11 @@ def list_windows(title_filter: str = "") -> str:
 def focus_window(title_filter: str) -> str:
     """Bring a window to the foreground by matching part of its title."""
     _require_session()
-    needle = title_filter.lower().strip()
-    for win in gw.getAllWindows():
-        if win.title and needle in win.title.lower():
-            try:
-                if win.isMinimized:
-                    win.restore()
-                win.activate()
-                _log("focus_window", win.title)
-                return f"focused: {win.title}"
-            except Exception as exc:
-                return f"ERROR activating {win.title}: {exc}"
-    return f"ERROR: no window matching {title_filter!r}"
+    ok, msg = pos.focus_window(title_filter)
+    if ok:
+        _log("focus_window", msg)
+        return f"focused: {msg}"
+    return f"ERROR: {msg}"
 
 
 @mcp.tool(
@@ -1070,17 +1020,11 @@ def focus_window(title_filter: str) -> str:
 def close_window(title_filter: str) -> str:
     """Close a window by matching part of its title."""
     _require_session()
-    needle = title_filter.lower().strip()
-    for win in gw.getAllWindows():
-        if win.title and needle in win.title.lower():
-            title = win.title
-            try:
-                win.close()
-                _log("close_window", title)
-                return f"closed: {title}"
-            except Exception as exc:
-                return f"ERROR closing {title}: {exc}"
-    return f"ERROR: no window matching {title_filter!r}"
+    ok, msg = pos.close_window(title_filter)
+    if ok:
+        _log("close_window", msg)
+        return f"closed: {msg}"
+    return f"ERROR: {msg}"
 
 
 # Register Fase 3, Fase 4 & Fase 5 modular tools
