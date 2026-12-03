@@ -1,0 +1,87 @@
+name: Release Assets
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach assets to (defaults to latest v* tag)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Attach Installer Assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Prepare OS-labeled installer assets
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp install.ps1 dist/install-windows.ps1
+          cp install.sh dist/install-linux.sh
+          chmod +x dist/install-linux.sh
+
+          cat > dist/install-windows.bat << 'EOF'
+          @echo off
+          setlocal
+          echo === Gemini PC Agent - Windows Installer ===
+          powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubusercontent.com/${GITHUB_REPO}/main/install.ps1' | iex"
+          echo.
+          pause
+          EOF
+          sed -i "s|\${GITHUB_REPO}|${GITHUB_REPOSITORY}|g" dist/install-windows.bat
+          sed -i 's/$/\r/' dist/install-windows.bat
+
+          cat > dist/release-header.md << EOF
+          ### Quick Install (Choose Your OS)
+
+          - **Windows (Double-click / Beginner-friendly):** Download \`install-windows.bat\` below and double-click it — **or** run in PowerShell:
+            \`\`\`powershell
+            irm https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.ps1 | iex
+            \`\`\`
+          - **Linux / VPS (Terminal):** Run in bash:
+            \`\`\`bash
+            curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.sh | bash
+            \`\`\`
+          - Alternatively, download \`install-windows.ps1\` (Windows) or \`install-linux.sh\` (Linux) from **Assets** below to inspect before running.
+          EOF
+
+      - name: Create or update GitHub Release with Assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              TAG="${GITHUB_REF_NAME}"
+            else
+              TAG="$(git describe --tags --match 'v*' --abbrev=0)"
+            fi
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/install-windows.bat \
+              dist/install-windows.ps1 \
+              dist/install-linux.sh \
+              --clobber
+          else
+            gh release create "$TAG" \
+              dist/install-windows.bat \
+              dist/install-windows.ps1 \
+              dist/install-linux.sh \
+              --title "$TAG" \
+              --generate-notes \
+              --notes-file dist/release-header.md
+          fi
