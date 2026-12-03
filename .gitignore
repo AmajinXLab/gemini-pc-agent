@@ -21,6 +21,7 @@ config.json
 mcp_servers.json
 memory.md
 AGENT_RULES.md
+GEMINI.md
 prompts.json
 tasks.json
 templates.json
