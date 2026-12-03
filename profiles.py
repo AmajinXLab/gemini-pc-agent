@@ -11,6 +11,7 @@ import secrets
 from pathlib import Path
 from typing import Any
 
+import agent_brain
 import config as cfg
 import security
 
@@ -153,10 +154,13 @@ def apply_profile(profile_id: str) -> dict[str, Any]:
         if isinstance(saved_scope, dict):
             sec["access_scope"] = copy.deepcopy(saved_scope)
 
-    if target.get("agent_persona"):
-        feat["agent_persona"] = str(target["agent_persona"])
+    persona = str(target.get("agent_persona") or "").strip().lower()
+    if persona:
+        feat["agent_persona"] = persona
 
     cfg.save(c)
+    if persona in ("coding", "assistant", "obsidian"):
+        agent_brain.apply_persona_preset(persona)
     security.audit_log("profile_applied", f"id={pid} name={target.get('name', pid)!r}")
     return {"profile": target, "config": cfg.get_redacted()}
 

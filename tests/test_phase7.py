@@ -132,6 +132,13 @@ def main() -> int:
         builtin_ids = {p["id"] for p in profiles_mod.list_profiles()["profiles"]}
         check("Built-in security profiles present", {"safe_coding", "read_only", "full_control"}.issubset(builtin_ids))
 
+        profiles_mod.apply_profile("safe_coding")
+        synced_rules = agent_brain.load_rules()
+        check(
+            "apply_profile('safe_coding') syncs AGENT_RULES.md",
+            synced_rules["persona"] == "coding" and "Senior Software Engineer" in synced_rules["content"],
+        )
+
         # 2. Agentic Brain unit checks
         presets = {p["id"] for p in agent_brain.list_presets()}
         check("Agent Brain has 4 persona presets", presets == {"coding", "assistant", "obsidian", "custom"})

@@ -538,6 +538,11 @@
               <div class="muted" style="margin-top:4px">
                 Policy <code>deny</code> hides the tool from Gemini's <code>list_tools</code>. Policy <code>ask</code> pauses in Approvals.
               </div>
+              <div class="controls" style="margin-top:8px">
+                <span class="muted" style="font-size:0.78rem">Security Profile:</span>
+                <select id="toolsProfileSelect" style="width:auto; min-width:170px; padding:4px 8px; font-size:0.8rem"></select>
+                <button type="button" id="toolsProfileApplyBtn" class="btn-mini">Apply Profile</button>
+              </div>
             </div>
             <div class="controls">
               <button class="btn-mini" data-preset="all_ask">All Ask</button>
@@ -669,6 +674,9 @@
               </div>
               <fieldset>
                 <legend>Path Allowlist &amp; Denylist</legend>
+                <div class="muted" style="font-size:0.74rem; margin-top:-2px; margin-bottom:6px">
+                  Global file filter checked <strong>in addition</strong> to <code>Allowed Project Folders</code>. Leave empty if you already use <strong>Project Folders Only</strong> mode.
+                </div>
                 <label>Path Allowlist (1 folder per line)
                   <textarea id="secAllowlist" rows="3" placeholder="C:\Projects\MyApp&#10;C:\Users\YourName\Documents"></textarea>
                 </label>

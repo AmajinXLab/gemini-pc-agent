@@ -1376,6 +1376,8 @@ table.card-table tbody td:last-child {
 }
 .shot-card img { width: 100%; height: 120px; object-fit: cover; cursor: pointer; display: block; }
 .shot-meta { padding: 8px 10px; font-size: 0.76rem; color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.shot-meta span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shot-meta button { flex-shrink: 0; }
 .prompt-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 13px; }
 .switch-row { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-2); font-size: 0.75rem; }
 .scope-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }

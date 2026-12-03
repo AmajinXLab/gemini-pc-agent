@@ -585,12 +585,30 @@
     }
   }
 
+  async function loadToolsProfileSwitcher() {
+    const sel = $("toolsProfileSelect");
+    if (!sel) return;
+    const r = await api("/api/profiles");
+    if (!r.ok) return;
+    const data = await r.json();
+    const active = data.active_profile || "";
+    sel.innerHTML = "";
+    for (const p of data.profiles || []) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = p.name;
+      if (p.id === active) opt.selected = true;
+      sel.appendChild(opt);
+    }
+  }
+
   async function loadTools() {
     const r = await api("/api/tools");
     const data = await r.json();
     state.toolsList = data.tools || [];
     renderToolCatPills();
     renderToolsTable();
+    await loadToolsProfileSwitcher();
   }
 
   async function applyPreset(preset) {
@@ -947,6 +965,7 @@
       meta.className = "shot-meta";
       const lbl = document.createElement("span");
       lbl.textContent = `${s.name} (${s.size_kb} KB)`;
+      lbl.title = lbl.textContent;
       const del = document.createElement("button");
       del.className = "btn-mini";
       del.textContent = "Delete";
@@ -1362,6 +1381,22 @@
   document.querySelectorAll("[data-preset]").forEach((btn) =>
     btn.addEventListener("click", () => applyPreset(btn.dataset.preset))
   );
+  if ($("toolsProfileApplyBtn")) {
+    $("toolsProfileApplyBtn").addEventListener("click", async () => {
+      const sel = $("toolsProfileSelect");
+      const pid = sel && sel.value;
+      if (!pid) return;
+      const res = await api(`/api/profiles/${encodeURIComponent(pid)}/apply`, { method: "POST" });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const label = (d.profile && d.profile.name) || pid;
+        showToast(`Profile '${label}' applied (hot-reload).`);
+        await loadTools();
+      } else {
+        showToast(`Failed: ${d.error || res.status}`);
+      }
+    });
+  }
 
   $("emergencyBtn").addEventListener("click", async () => {
     const ok = confirm(
