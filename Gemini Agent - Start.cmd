@@ -44,6 +44,9 @@ goto :done
 echo  [!] No URL produced. Check logs\watchdog.log
 
 :done
+echo.
+echo  Local Admin Dashboard (localhost only):
+echo     http://127.0.0.1:8768  (login with admin-token.txt)
 echo  ------------------------------------------------
 echo.
 echo  Press any key to close this window.
