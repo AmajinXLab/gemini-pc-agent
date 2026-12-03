@@ -81,7 +81,7 @@ jobs:
               dist/install-windows.bat \
               dist/install-windows.ps1 \
               dist/install-linux.sh \
-              --title "$TAG" \
+              --title "$TAG - Gemini Agent" \
               --generate-notes \
               --notes-file dist/release-header.md
           fi
