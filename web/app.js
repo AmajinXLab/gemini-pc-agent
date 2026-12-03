@@ -5,10 +5,89 @@
     config: null,
     auditEntries: [],
     approvals: [],
+    toolsList: [],
+    selectedToolCat: "all",
+    selectedDrive: null,
+    lastDisks: {},
     activeTab: "dashboard",
   };
 
   const $ = (id) => document.getElementById(id);
+
+  // --- Theme persistence & toggle ---
+  function applyTheme(theme) {
+    const t = theme === "dark" ? "dark" : "light";
+    if (t === "dark") document.documentElement.setAttribute("data-theme", "dark");
+    else document.documentElement.removeAttribute("data-theme");
+    try { localStorage.setItem("theme", t); } catch {}
+    document.querySelectorAll("[data-theme-toggle]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(t === "dark"));
+    });
+  }
+
+  function initTheme() {
+    let saved = "light";
+    try { saved = localStorage.getItem("theme") || "light"; } catch {}
+    applyTheme(saved);
+    document.querySelectorAll("[data-theme-toggle]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+        applyTheme(isDark ? "light" : "dark");
+      });
+    });
+  }
+
+  // --- 6-box TOTP sync ---
+  function clearTotpBoxes() {
+    document.querySelectorAll(".totp-box").forEach((b) => { b.value = ""; });
+    if ($("totpLoginInput")) $("totpLoginInput").value = "";
+  }
+
+  function initTotpBoxes() {
+    const boxes = Array.from(document.querySelectorAll(".totp-box"));
+    const hidden = $("totpLoginInput");
+    if (!boxes.length || !hidden) return;
+    const sync = () => { hidden.value = boxes.map((b) => b.value).join(""); };
+
+    boxes.forEach((box, idx) => {
+      box.addEventListener("input", () => {
+        const digits = box.value.replace(/\D/g, "");
+        if (digits.length > 1) {
+          digits.slice(0, 6 - idx).split("").forEach((d, off) => {
+            if (boxes[idx + off]) boxes[idx + off].value = d;
+          });
+          const nextIdx = Math.min(boxes.length - 1, idx + digits.length);
+          boxes[nextIdx].focus();
+        } else {
+          box.value = digits;
+          if (digits && idx < boxes.length - 1) boxes[idx + 1].focus();
+        }
+        sync();
+      });
+
+      box.addEventListener("keydown", (ev) => {
+        if (ev.key === "Backspace" && !box.value && idx > 0) {
+          boxes[idx - 1].value = "";
+          boxes[idx - 1].focus();
+          sync();
+        } else if (ev.key === "ArrowLeft" && idx > 0) {
+          boxes[idx - 1].focus();
+        } else if (ev.key === "ArrowRight" && idx < boxes.length - 1) {
+          boxes[idx + 1].focus();
+        }
+      });
+
+      box.addEventListener("paste", (ev) => {
+        const txt = (ev.clipboardData || window.clipboardData).getData("text") || "";
+        const digits = txt.replace(/\D/g, "").slice(0, 6);
+        if (!digits) return;
+        ev.preventDefault();
+        boxes.forEach((b, i) => { b.value = digits[i] || ""; });
+        boxes[Math.min(digits.length, boxes.length - 1)].focus();
+        sync();
+      });
+    });
+  }
 
   function showToast(msg, ms = 3400) {
     const el = $("toast");
@@ -46,6 +125,7 @@
       state.es.close();
       state.es = null;
     }
+    clearTotpBoxes();
     $("appView").classList.add("hidden");
     $("loginView").classList.remove("hidden");
     refreshAuthInfo();
@@ -56,89 +136,194 @@
     $("appView").classList.remove("hidden");
   }
 
-  // --- Sparkline SVG renderer ---
-  function renderSparkline(svgEl, values, color) {
-    const w = 240, h = 52, pad = 4;
+  // --- Sparkline SVG renderer (with 80% threshold line & gradient area) ---
+  function renderSparkline(svgEl, values, strokeColor, gradId) {
+    const w = 320, h = 72, pad = 6;
+    const y80 = h - pad - 0.8 * (h - pad * 2);
+    const threshLine = `<line x1="0" y1="${y80.toFixed(1)}" x2="${w}" y2="${y80.toFixed(1)}" stroke="#D96570" stroke-opacity="0.55" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke" />`;
+
     if (!values || values.length === 0) {
-      svgEl.innerHTML = "";
+      svgEl.innerHTML = threshLine;
       return;
     }
-    const pts = values.map((v, i) => {
-      const x = values.length === 1 ? w : (i / (values.length - 1)) * w;
-      const y = h - pad - (Math.max(0, Math.min(100, v)) / 100) * (h - pad * 2);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    const coords = values.map((v, i) => {
+      const x = values.length === 1 ? w - 4 : (i / (values.length - 1)) * (w - 4) + 2;
+      const y = h - pad - (Math.max(0, Math.min(100, Number(v) || 0)) / 100) * (h - pad * 2);
+      return [x, y];
     });
-    svgEl.innerHTML = `<polyline fill="none" stroke="${color}" stroke-width="2" points="${pts.join(" ")}" />`;
+    const pts = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+    const firstX = coords[0][0].toFixed(1);
+    const last = coords[coords.length - 1];
+    const areaPts = `${firstX},${h} ${pts} ${last[0].toFixed(1)},${h}`;
+
+    svgEl.innerHTML =
+      `<defs><linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">` +
+      `<stop offset="0%" stop-color="${strokeColor}" stop-opacity="0.28"/>` +
+      `<stop offset="100%" stop-color="${strokeColor}" stop-opacity="0.0"/>` +
+      `</linearGradient></defs>` +
+      threshLine +
+      `<polygon fill="url(#${gradId})" points="${areaPts}" />` +
+      `<polyline fill="none" stroke="${strokeColor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="${pts}" />`;
+  }
+
+  function setStatusBadge(el, pct) {
+    if (!el) return;
+    const v = Number(pct) || 0;
+    if (v > 80) {
+      el.textContent = "High";
+      el.className = "status-pill high";
+    } else if (v >= 60) {
+      el.textContent = "Medium";
+      el.className = "status-pill medium";
+    } else {
+      el.textContent = "Normal";
+      el.className = "status-pill normal";
+    }
+  }
+
+  // --- Disk Storage Per-Drive Ring renderer ---
+  function renderDiskStorage(disks) {
+    const diskBox = $("diskList");
+    state.lastDisks = disks || {};
+    const keys = Object.keys(state.lastDisks);
+    if (!keys.length) {
+      diskBox.textContent = "No disk data available.";
+      return;
+    }
+    if (!state.selectedDrive || !state.lastDisks[state.selectedDrive]) {
+      state.selectedDrive = keys[0];
+    }
+
+    const d = state.lastDisks[state.selectedDrive];
+    const usedPct = Math.max(0, Math.min(100, Number(d.used_pct) || 0));
+    const freePct = Math.max(0, Math.min(100, 100 - usedPct));
+    const totalGb = Number(d.total_gb) || 0;
+    const freeGb = Number(d.free_gb) || 0;
+    const usedGb = Math.max(0, totalGb - freeGb).toFixed(1);
+    const r = 56;
+    const circ = 2 * Math.PI * r;
+    const offset = circ * (1 - freePct / 100);
+
+    const tabsHtml = keys.map((k) =>
+      `<button type="button" class="disk-tab-btn${k === state.selectedDrive ? " active" : ""}" data-drive="${k}">${k}: Drive</button>`
+    ).join("");
+
+    diskBox.innerHTML =
+      `<div class="disk-tabs" role="tablist">${tabsHtml}</div>` +
+      `<div class="disk-visual-row">` +
+      `<div class="disk-ring-wrap">` +
+      `<svg class="disk-ring-svg" viewBox="0 0 144 144">` +
+      `<defs><linearGradient id="diskRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">` +
+      `<stop offset="0%" stop-color="#4285F4"/><stop offset="55%" stop-color="#6E63F5"/><stop offset="100%" stop-color="#9B72CB"/>` +
+      `</linearGradient></defs>` +
+      `<circle class="disk-ring-track" cx="72" cy="72" r="${r}"/>` +
+      `<circle class="disk-ring-fill" cx="72" cy="72" r="${r}" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"/>` +
+      `</svg>` +
+      `<div class="disk-ring-center">` +
+      `<div class="disk-ring-subtop">Free space</div>` +
+      `<div class="disk-ring-pct">${Math.round(freePct)}%</div>` +
+      `<div class="disk-ring-subbot">${freeGb} / ${totalGb} GB</div>` +
+      `</div>` +
+      `</div>` +
+      `<div class="disk-mobile-info">` +
+      `<div class="disk-mob-title">Drive ${state.selectedDrive}:\\</div>` +
+      `<div class="disk-mob-sub">${freeGb} GB free of ${totalGb} GB total</div>` +
+      `</div>` +
+      `</div>` +
+      `<div class="disk-stats-bar">` +
+      `<div><div class="disk-stat-k">Used</div><div class="disk-stat-v">${usedGb} GB</div></div>` +
+      `<div><div class="disk-stat-k">Free</div><div class="disk-stat-v blue">${freeGb} GB</div></div>` +
+      `<div><div class="disk-stat-k">Total</div><div class="disk-stat-v">${totalGb} GB</div></div>` +
+      `</div>`;
+
+    diskBox.querySelectorAll(".disk-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedDrive = btn.dataset.drive;
+        renderDiskStorage(state.lastDisks);
+      });
+    });
   }
 
   // --- Render status & system ---
   function renderStatus(data) {
     const mcpOk = data.mcp_health && data.mcp_health.ok;
     const mcpData = (data.mcp_health && data.mcp_health.data) || {};
-    $("statMcp").textContent = mcpOk ? "RUNNING" : "DOWN";
+    $("statMcp").textContent = mcpOk ? "Online" : "Down";
     $("statMcp").className = "card-val " + (mcpOk ? "ok-txt" : "err-txt");
     const vis = mcpData.tools_visible != null ? `${mcpData.tools_visible}/${mcpData.tools}` : (mcpData.tools ?? "—");
-    $("statMcpMeta").textContent = `Port ${data.config_summary.server_port} · Active tools ${vis} · mcp ${mcpData.mcp_version ?? "—"}`;
+    $("statMcpMeta").textContent = `Port ${data.config_summary.server_port} · Active ${vis} · mcp ${mcpData.mcp_version ?? "—"}`;
+    if ($("statMcpToolsPill")) $("statMcpToolsPill").textContent = `${mcpData.tools ?? 54} Tools`;
 
-    $("statWatchdog").textContent = data.watchdog_alive ? "ALIVE" : "DEAD / STALE";
+    $("statWatchdog").textContent = data.watchdog_alive ? "Active" : "Stale";
     $("statWatchdog").className = "card-val " + (data.watchdog_alive ? "ok-txt" : "err-txt");
     const age = data.heartbeat_age_sec != null ? `${data.heartbeat_age_sec}s ago` : "—";
     $("statWatchdogMeta").textContent = `PID ${(data.state && data.state.watchdog_pid) || "—"} · beat ${age}`;
+    if ($("statWdPill")) $("statWdPill").textContent = data.watchdog_alive ? "Healthy" : "Check";
 
-    $("statTunnel").textContent = `${data.config_summary.mode.toUpperCase()} (${data.config_summary.expose})`;
+    $("statTunnel").textContent = data.config_summary.expose === "public" ? "Public" : "Private";
     $("pubUrlText").textContent = data.public_url || "(none)";
+    if ($("statTunnelModePill")) $("statTunnelModePill").textContent = data.config_summary.mode;
 
     const sc = data.config_summary.access_scope || { mode: "full" };
-    const modeMap = { full: "FULL ACCESS", project: "PROJECT ONLY", app: "APPS ONLY", combined: "PROJECT + APPS" };
-    $("statScope").textContent = modeMap[sc.mode] || "FULL ACCESS";
+    const modeMap = { full: "Full", project: "Project", app: "Apps", combined: "Scoped" };
+    $("statScope").textContent = modeMap[sc.mode] || "Full";
     $("statScope").className = "card-val " + (sc.mode === "full" ? "" : "ok-txt");
 
     if (typeof data.autostart_enabled === "boolean") {
       $("autostartToggle").checked = data.autostart_enabled;
       $("autostartLabel").textContent = `Windows Autostart: ${data.autostart_enabled ? "ON" : "OFF"}`;
+      if ($("statAutoPill")) $("statAutoPill").textContent = data.autostart_enabled ? "Auto ON" : "Auto OFF";
     }
   }
 
   function renderSystem(payload) {
     const cur = payload.current || {};
     const hist = payload.history || [];
-    $("cpuVal").textContent = `${cur.cpu_pct ?? 0}%`;
-    $("ramVal").textContent = `${cur.ram_pct ?? 0}%`;
-    $("resSummary").textContent = `RAM free ${cur.ram_free_gb ?? "—"} / ${cur.ram_total_gb ?? "—"} GB`;
+    const cpuPct = cur.cpu_pct ?? 0;
+    const ramPct = cur.ram_pct ?? 0;
+
+    $("cpuVal").textContent = `${cpuPct}%`;
+    $("ramVal").textContent = `${ramPct}%`;
+    setStatusBadge($("cpuBadge"), cpuPct);
+    setStatusBadge($("ramBadge"), ramPct);
+
+    const cpuVals = hist.map((x) => Number(x.cpu_pct) || 0);
+    if (cpuVals.length) {
+      const avg = (cpuVals.reduce((a, b) => a + b, 0) / cpuVals.length).toFixed(0);
+      const peak = Math.max(...cpuVals).toFixed(0);
+      $("cpuStats").textContent = `avg ${avg}% · peak ${peak}%`;
+    } else {
+      $("cpuStats").textContent = `avg ${cpuPct}% · peak ${cpuPct}%`;
+    }
+
+    if (cur.ram_total_gb != null && cur.ram_free_gb != null) {
+      const usedGb = Math.max(0, Number(cur.ram_total_gb) - Number(cur.ram_free_gb)).toFixed(1);
+      $("resSummary").textContent = `${usedGb} / ${cur.ram_total_gb} GB · ${cur.ram_free_gb} GB free`;
+    } else {
+      $("resSummary").textContent = `RAM free ${cur.ram_free_gb ?? "—"} / ${cur.ram_total_gb ?? "—"} GB`;
+    }
     $("sysTime").textContent = cur.ts || "—";
 
-    renderSparkline($("cpuSpark"), hist.map((x) => x.cpu_pct), "#38bdf8");
-    renderSparkline($("ramSpark"), hist.map((x) => x.ram_pct), "#22c55e");
+    renderSparkline($("cpuSpark"), cpuVals, "#4285F4", "cpuSparkGrad");
+    renderSparkline($("ramSpark"), hist.map((x) => Number(x.ram_pct) || 0), "#9B72CB", "ramSparkGrad");
 
-    const diskBox = $("diskList");
-    const disks = cur.disks || {};
-    const keys = Object.keys(disks);
-    if (!keys.length) {
-      diskBox.textContent = "No disk data available.";
-      return;
-    }
-    diskBox.innerHTML = keys.map((k) => {
-      const d = disks[k];
-      return `<div class="disk-item">
-        <div><strong>${k}:\\</strong> — ${d.free_gb} GB free / ${d.total_gb} GB (${d.used_pct}% used)</div>
-        <div class="disk-bar"><div class="disk-fill" style="width:${d.used_pct}%"></div></div>
-      </div>`;
-    }).join("");
+    renderDiskStorage(cur.disks || {});
   }
 
   function appendLiveLog(item) {
     const box = $("liveLogBox");
     const row = document.createElement("div");
     row.className = "log-line";
-    const ts = document.createElement("span");
-    ts.className = "log-ts";
-    ts.textContent = item.timestamp || "";
     const tool = document.createElement("span");
     tool.className = "log-tool";
     tool.textContent = item.tool || "log";
+    const ts = document.createElement("span");
+    ts.className = "log-ts";
+    ts.textContent = item.timestamp || "";
     const det = document.createElement("span");
+    det.className = "log-det";
     det.textContent = item.detail || "";
-    row.append(ts, tool, det);
+    row.append(tool, ts, det);
     box.appendChild(row);
     while (box.children.length > 150) box.removeChild(box.firstChild);
     box.scrollTop = box.scrollHeight;
@@ -149,9 +334,66 @@
     const items = payload.items || [];
     state.approvals = items;
     const pending = items.filter((i) => i.status === "pending");
+    const countStr = String(pending.length);
+    const hasPending = pending.length > 0;
+
     const badge = $("aprNavBadge");
-    badge.textContent = String(pending.length);
-    badge.classList.toggle("hidden", pending.length === 0);
+    badge.textContent = countStr;
+    badge.classList.toggle("hidden", !hasPending);
+
+    const bellBadge = $("bellBadge");
+    if (bellBadge) {
+      bellBadge.textContent = countStr;
+      bellBadge.classList.toggle("hidden", !hasPending);
+    }
+    const mobBadge = $("mobAprBadge");
+    if (mobBadge) {
+      mobBadge.textContent = countStr;
+      mobBadge.classList.toggle("hidden", !hasPending);
+    }
+    if ($("quickAprSummary")) {
+      $("quickAprSummary").textContent = hasPending
+        ? `Pending: ${pending[0].tool} (awaiting approval)`
+        : "No pending approval requests";
+    }
+    if ($("quickAprCtaBtn")) {
+      $("quickAprCtaBtn").textContent = `Approvals (${pending.length}) →`;
+    }
+
+    const quick = $("mobileQuickApr");
+    if (quick) {
+      quick.innerHTML = "";
+      if (!hasPending) {
+        quick.classList.add("hidden");
+      } else {
+        const top = pending[0];
+        quick.classList.remove("hidden");
+        const info = document.createElement("div");
+        info.className = "quick-apr-info";
+        const title = document.createElement("div");
+        title.className = "quick-apr-title";
+        title.textContent = `Pending Approval (${pending.length}): ${top.tool}`;
+        const sub = document.createElement("div");
+        sub.className = "quick-apr-sub";
+        sub.textContent = top.impact || "Requires your authorization before execution.";
+        info.append(title, sub);
+
+        const acts = document.createElement("div");
+        acts.className = "controls";
+        const okBtn = document.createElement("button");
+        okBtn.type = "button";
+        okBtn.className = "btn ok";
+        okBtn.textContent = "Approve";
+        okBtn.addEventListener("click", () => decideApproval(top.id, "approve"));
+        const noBtn = document.createElement("button");
+        noBtn.type = "button";
+        noBtn.className = "btn danger";
+        noBtn.textContent = "Deny";
+        noBtn.addEventListener("click", () => decideApproval(top.id, "deny"));
+        acts.append(okBtn, noBtn);
+        quick.append(info, acts);
+      }
+    }
 
     const listEl = $("pendingAprList");
     listEl.innerHTML = "";
@@ -242,12 +484,48 @@
   }
 
   // --- Tools policy tab (F-201) ---
-  async function loadTools() {
-    const r = await api("/api/tools");
-    const data = await r.json();
+  function renderToolCatPills() {
+    const box = $("toolsCatPills");
+    if (!box) return;
+    const counts = {};
+    for (const t of state.toolsList || []) {
+      const c = t.category || "Other";
+      counts[c] = (counts[c] || 0) + 1;
+    }
+    const cats = [["all", `All (${(state.toolsList || []).length})`]];
+    Object.keys(counts).sort().forEach((c) => cats.push([c, `${c} (${counts[c]})`]));
+    box.innerHTML = "";
+    for (const [val, label] of cats) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `cat-pill${state.selectedToolCat === val ? " active" : ""}`;
+      btn.textContent = label;
+      btn.addEventListener("click", () => {
+        state.selectedToolCat = val;
+        renderToolCatPills();
+        renderToolsTable();
+      });
+      box.appendChild(btn);
+    }
+  }
+
+  function renderToolsTable() {
     const tbody = $("toolsBody");
+    const qEl = $("toolsSearch");
+    const q = (qEl ? qEl.value : "").trim().toLowerCase();
+    const cat = state.selectedToolCat || "all";
+    const list = (state.toolsList || []).filter((t) =>
+      (cat === "all" || (t.category || "Other") === cat) &&
+      (!q || t.name.toLowerCase().includes(q) || (t.category || "").toLowerCase().includes(q))
+    );
+
     tbody.innerHTML = "";
-    for (const t of data.tools || []) {
+    if (!list.length) {
+      tbody.innerHTML = `<tr><td colspan="5" class="muted">No matching tools.</td></tr>`;
+      return;
+    }
+
+    for (const t of list) {
       const tr = document.createElement("tr");
       const tdName = document.createElement("td");
       tdName.className = "mono";
@@ -266,28 +544,53 @@
       tdCalls.textContent = String(t.calls_7d ?? 0);
 
       const tdPol = document.createElement("td");
-      const sel = document.createElement("select");
-      for (const opt of ["allow", "ask", "deny"]) {
-        const o = document.createElement("option");
-        o.value = opt;
-        o.textContent = opt;
-        if (t.policy === opt) o.selected = true;
-        sel.appendChild(o);
-      }
-      sel.addEventListener("change", async () => {
-        const rr = await api("/api/tools/policy", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ tool: t.name, policy: sel.value }),
-        });
-        if (rr.ok) showToast(`${t.name} -> ${sel.value} (hot-reload)`);
-        else showToast("Failed to update tool policy.");
-      });
-      tdPol.appendChild(sel);
+      const seg = document.createElement("div");
+      seg.className = "seg-ctrl";
 
+      for (const opt of ["allow", "ask", "deny"]) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `seg-btn ${opt}${t.policy === opt ? " active" : ""}`;
+        btn.textContent = opt;
+        btn.addEventListener("click", async () => {
+          if (t.policy === opt) return;
+          const prev = t.policy;
+          t.policy = opt;
+          seg.querySelectorAll(".seg-btn").forEach((sb, idx) => {
+            const p = ["allow", "ask", "deny"][idx];
+            sb.classList.toggle("active", p === opt);
+          });
+          const rr = await api("/api/tools/policy", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tool: t.name, policy: opt }),
+          });
+          if (rr.ok) {
+            showToast(`${t.name} -> ${opt} (hot-reload)`);
+          } else {
+            t.policy = prev;
+            seg.querySelectorAll(".seg-btn").forEach((sb, idx) => {
+              const p = ["allow", "ask", "deny"][idx];
+              sb.classList.toggle("active", p === prev);
+            });
+            showToast("Failed to update tool policy.");
+          }
+        });
+        seg.appendChild(btn);
+      }
+
+      tdPol.appendChild(seg);
       tr.append(tdName, tdCat, tdType, tdCalls, tdPol);
       tbody.appendChild(tr);
     }
+  }
+
+  async function loadTools() {
+    const r = await api("/api/tools");
+    const data = await r.json();
+    state.toolsList = data.tools || [];
+    renderToolCatPills();
+    renderToolsTable();
   }
 
   async function applyPreset(preset) {
@@ -420,10 +723,12 @@
     es.onopen = () => {
       $("sseDot").className = "dot live";
       $("sseLabel").textContent = "Live SSE connected";
+      if ($("sseStatusPill")) $("sseStatusPill").textContent = "LIVE";
     };
     es.onerror = () => {
       $("sseDot").className = "dot err";
       $("sseLabel").textContent = "SSE disconnected — reconnecting...";
+      if ($("sseStatusPill")) $("sseStatusPill").textContent = "OFFLINE";
     };
     es.addEventListener("status", (ev) => renderStatus(JSON.parse(ev.data)));
     es.addEventListener("system", (ev) => renderSystem(JSON.parse(ev.data)));
@@ -846,7 +1151,9 @@
   function switchTab(name) {
     state.activeTab = name;
     document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+    document.querySelectorAll(".mob-nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
+    if ($("appView")) $("appView").classList.remove("drawer-open");
     renderTabHeader(name);
     if (name === "approvals") loadApprovals();
     if (name === "tools") loadTools();
@@ -880,7 +1187,7 @@
       const data = await r.json();
       state.csrf = data.csrf_token || "";
       $("tokenInput").value = "";
-      $("totpLoginInput").value = "";
+      clearTotpBoxes();
       await bootAuthenticated();
     } else {
       const data = await r.json().catch(() => ({}));
@@ -900,6 +1207,68 @@
   document.querySelectorAll(".nav-btn").forEach((btn) =>
     btn.addEventListener("click", () => switchTab(btn.dataset.tab))
   );
+  document.querySelectorAll(".mob-nav-btn").forEach((btn) =>
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab))
+  );
+  if ($("mobileMenuBtn")) {
+    $("mobileMenuBtn").addEventListener("click", () => $("appView").classList.toggle("drawer-open"));
+  }
+  if ($("drawerBackdrop")) {
+    $("drawerBackdrop").addEventListener("click", () => $("appView").classList.remove("drawer-open"));
+  }
+  if ($("notifBellBtn")) {
+    $("notifBellBtn").addEventListener("click", () => switchTab("approvals"));
+  }
+  if ($("toolsSearch")) {
+    $("toolsSearch").addEventListener("input", renderToolsTable);
+  }
+  if ($("toggleTokenVis")) {
+    $("toggleTokenVis").addEventListener("click", () => {
+      const inp = $("tokenInput");
+      if (inp) inp.type = inp.type === "password" ? "text" : "password";
+    });
+  }
+  if ($("globalSearchInput")) {
+    $("globalSearchInput").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        const q = $("globalSearchInput").value.trim();
+        if ($("toolsSearch")) $("toolsSearch").value = q;
+        switchTab("tools");
+      }
+    });
+  }
+  if ($("quickJumpInput")) {
+    $("quickJumpInput").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        const q = $("quickJumpInput").value.trim();
+        if ($("toolsSearch")) $("toolsSearch").value = q;
+        switchTab("tools");
+      }
+    });
+  }
+  document.querySelectorAll("[data-jump-tab]").forEach((btn) =>
+    btn.addEventListener("click", () => switchTab(btn.dataset.jumpTab))
+  );
+  if ($("quickCheckPubBtn")) {
+    $("quickCheckPubBtn").addEventListener("click", () => $("checkPubBtn").click());
+  }
+  if ($("quickAprCtaBtn")) {
+    $("quickAprCtaBtn").addEventListener("click", () => switchTab("approvals"));
+  }
+  if ($("refreshDashBtn")) {
+    $("refreshDashBtn").addEventListener("click", async () => {
+      try {
+        const [sr, lr] = await Promise.all([api("/api/status"), api("/api/logs/audit?limit=15")]);
+        if (sr.ok) renderStatus(await sr.json());
+        if (lr.ok) {
+          const ld = await lr.json();
+          $("liveLogBox").innerHTML = "";
+          (ld.entries || []).slice().reverse().forEach(appendLiveLog);
+        }
+        showToast("Dashboard refreshed.");
+      } catch {}
+    });
+  }
   document.querySelectorAll("[data-ctrl]").forEach((btn) =>
     btn.addEventListener("click", () => runControl(btn.dataset.ctrl))
   );
@@ -1190,7 +1559,9 @@
     (data.entries || []).slice().reverse().forEach(appendLiveLog);
   }
 
-  // Initial session check
+  // Initial setup & session check
+  initTheme();
+  initTotpBoxes();
   (async () => {
     try {
       const r = await fetch("/api/me");
