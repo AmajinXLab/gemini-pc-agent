@@ -193,6 +193,11 @@ class PolicyFastMCP(FastMCP):
         return await super().call_tool(name, arguments)
 
 
+_SRV_CFG = cfg.load().get("server", {})
+STATELESS_HTTP = bool(_SRV_CFG.get("stateless_http", True))
+SESSION_IDLE_TIMEOUT = float(_SRV_CFG.get("session_idle_timeout", 1800) or 1800)
+KEEP_ALIVE_TIMEOUT = max(15, int(_SRV_CFG.get("keep_alive_timeout", 120) or 120))
+
 mcp = PolicyFastMCP(
     name="WindowsPCAgent",
     instructions=(
@@ -206,6 +211,8 @@ mcp = PolicyFastMCP(
     streamable_http_path="/mcp",
     sse_path="/sse",
     message_path="/messages/",
+    stateless_http=STATELESS_HTTP,
+    session_idle_timeout=SESSION_IDLE_TIMEOUT,
     # Cloudflare proxies rewrite Host to <random>.trycloudflare.com.
     # DNS-rebinding protection would reject those with HTTP 421.
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
@@ -1188,6 +1195,8 @@ def build_app() -> Starlette:
                 "tools_visible": sum(1 for t in mcp._tool_manager._tools if security.effective_policy(t) != "deny"),
                 "mcp_version": MCP_VERSION,
                 "python": sys.executable,
+                "stateless_http": STATELESS_HTTP,
+                "keep_alive_timeout": KEEP_ALIVE_TIMEOUT,
             }
         )
 
@@ -1205,4 +1214,12 @@ if __name__ == "__main__":
     print(f"  sse             : http://{HOST}:{PORT}/sse", flush=True)
     print(f"  health          : http://{HOST}:{PORT}/health", flush=True)
     print(f"  auth            : {'bearer token' if MCP_TOKEN else 'NONE (open endpoint)'}", flush=True)
-    uvicorn.run(app, host=HOST, port=PORT, log_level="info", access_log=False)
+    uvicorn.run(
+        app,
+        host=HOST,
+        port=PORT,
+        log_level="info",
+        access_log=False,
+        timeout_keep_alive=KEEP_ALIVE_TIMEOUT,
+        timeout_graceful_shutdown=10,
+    )

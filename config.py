@@ -31,6 +31,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "port": 8767,
         "session_idle_timeout": 1800,
         "max_output_chars": 50000,
+        "stateless_http": True,
+        "keep_alive_timeout": 120,
     },
     "tunnel": {
         "mode": "tailscale",  # tailscale | cloudflare | none

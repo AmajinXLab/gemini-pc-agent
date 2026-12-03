@@ -173,6 +173,13 @@ chmod +x setup.sh start.sh new-token.sh
 .\.venv\Scripts\python.exe .\tests\test_phase6b.py
 ```
 
+## Troubleshooting: Frequent Disconnects
+
+If Gemini Web occasionally drops the MCP connection even in Tailscale mode:
+1. **Update to `v1.2.1+`**: Enables **`stateless_http: true`** and **`keep_alive_timeout: 120`** by default so brief Tailscale DERP network blips or server restarts recover automatically without dropping your Gemini session.
+2. **Prevent PC Sleep / Wi-Fi Power Saving**: On laptops, disable automatic Sleep while plugged in and disable Wi-Fi adapter power-saving mode (or invoke `prevent_sleep(enabled=True)` during long tasks).
+3. **Check Conflicting VPNs**: Other active VPN clients (e.g., Cloudflare WARP, corporate VPNs) can interrupt Tailscale routing; pause them when using Tailscale Funnel.
+
 ## Security Notice
 
 Read [SECURITY.md](SECURITY.md) before exposing your endpoint. Never commit `secret-token.txt`, `admin-token.txt`, `admin-totp.txt`, `public-url.txt`, or `config.json`.
