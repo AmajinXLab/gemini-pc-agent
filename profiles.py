@@ -1,0 +1,174 @@
+"""Multi-profile preset manager for Gemini PC Agent (Tahap 7B).
+
+Stores custom user profiles in ``profiles.json`` alongside 3 built-in presets
+so users can hot-swap Access Scope, Tool Policy, and Agent Persona in 1 click.
+"""
+
+from __future__ import annotations
+
+import copy
+import secrets
+from pathlib import Path
+from typing import Any
+
+import config as cfg
+import security
+
+BASE_DIR = Path(__file__).resolve().parent
+PROFILES_FILE = BASE_DIR / "profiles.json"
+
+
+def _builtin_profiles() -> list[dict[str, Any]]:
+    read_only_policy = {
+        t["name"]: "allow"
+        for t in security.TOOL_CATALOG
+        if t.get("read_only")
+    }
+    return [
+        {
+            "id": "safe_coding",
+            "name": "Safe Coding Agent",
+            "description": "Balanced coding mode: project scope (if folders configured), 'ask' before destructive deletes/kills, Coding persona.",
+            "builtin": True,
+            "default_policy": "allow",
+            "require_approval": False,
+            "tool_policy": {
+                "delete_path": "ask",
+                "kill_process": "ask",
+                "lock_screen": "ask",
+                "close_window": "ask",
+            },
+            "access_scope_mode": "project_if_configured",
+            "agent_persona": "coding",
+        },
+        {
+            "id": "read_only",
+            "name": "Read-Only Explorer",
+            "description": "Strict inspection mode: only read-only tools are visible; all file mutations, shell commands, and GUI clicks are hidden.",
+            "builtin": True,
+            "default_policy": "deny",
+            "require_approval": False,
+            "tool_policy": read_only_policy,
+            "access_scope_mode": "full",
+            "agent_persona": "assistant",
+        },
+        {
+            "id": "full_control",
+            "name": "Full Control",
+            "description": "Unrestricted mode: full folder/app access with all built-in tools allowed (core secret & denylist guardrails remain active).",
+            "builtin": True,
+            "default_policy": "allow",
+            "require_approval": False,
+            "tool_policy": {},
+            "access_scope_mode": "full",
+            "agent_persona": "assistant",
+        },
+    ]
+
+
+def _load_custom_profiles() -> list[dict[str, Any]]:
+    data = security._read_json_retry(PROFILES_FILE, [])
+    if not isinstance(data, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in data:
+        if isinstance(item, dict) and item.get("id") and item.get("name"):
+            clean = dict(item)
+            clean["builtin"] = False
+            out.append(clean)
+    return out
+
+
+def _save_custom_profiles(items: list[dict[str, Any]]) -> None:
+    security._write_json_atomic(PROFILES_FILE, items)
+
+
+def list_profiles() -> dict[str, Any]:
+    active = str(cfg.get("security.active_profile", "") or "")
+    return {
+        "profiles": _builtin_profiles() + _load_custom_profiles(),
+        "active_profile": active,
+    }
+
+
+def save_custom_profile(name: str, description: str = "") -> dict[str, Any]:
+    clean_name = str(name or "").strip()[:60]
+    if not clean_name:
+        raise ValueError("Profile name is required.")
+    clean_desc = str(description or "").strip()[:240]
+
+    c = cfg.load(force=True)
+    sec = copy.deepcopy(c.get("security") or {})
+    feat = c.get("features") or {}
+    entry: dict[str, Any] = {
+        "id": f"prf_{secrets.token_hex(3)}",
+        "name": clean_name,
+        "description": clean_desc or "Saved custom configuration snapshot",
+        "builtin": False,
+        "default_policy": str(sec.get("default_policy", "allow")),
+        "require_approval": bool(sec.get("require_approval", False)),
+        "tool_policy": dict(sec.get("tool_policy") or {}),
+        "access_scope": dict(sec.get("access_scope") or {"mode": "full", "allowed_projects": [], "allowed_apps": [], "restrict_global_gui": True}),
+        "agent_persona": str(feat.get("agent_persona", "coding") or "coding"),
+    }
+    customs = _load_custom_profiles()
+    customs.append(entry)
+    _save_custom_profiles(customs)
+    security.audit_log("profile_saved", f"id={entry['id']} name={clean_name!r}")
+    return entry
+
+
+def apply_profile(profile_id: str) -> dict[str, Any]:
+    pid = str(profile_id or "").strip()
+    all_profs = _builtin_profiles() + _load_custom_profiles()
+    target = next((p for p in all_profs if p["id"] == pid), None)
+    if not target:
+        raise KeyError(f"Profile not found: {pid}")
+
+    c = copy.deepcopy(cfg.load(force=True))
+    sec = c.setdefault("security", {})
+    feat = c.setdefault("features", {})
+
+    sec["default_policy"] = str(target.get("default_policy", "allow"))
+    sec["require_approval"] = bool(target.get("require_approval", False))
+    sec["tool_policy"] = copy.deepcopy(target.get("tool_policy") or {})
+    sec["active_profile"] = pid
+
+    if target.get("builtin"):
+        cur_scope = dict(sec.get("access_scope") or {})
+        projects = list(cur_scope.get("allowed_projects") or [])
+        apps = list(cur_scope.get("allowed_apps") or [])
+        mode_rule = str(target.get("access_scope_mode") or "full")
+        if mode_rule == "project_if_configured":
+            new_mode = "project" if projects else "full"
+        else:
+            new_mode = mode_rule if mode_rule in ("full", "project", "app", "combined") else "full"
+        cur_scope["mode"] = new_mode
+        cur_scope["allowed_projects"] = projects
+        cur_scope["allowed_apps"] = apps
+        cur_scope.setdefault("restrict_global_gui", True)
+        sec["access_scope"] = cur_scope
+    else:
+        saved_scope = target.get("access_scope")
+        if isinstance(saved_scope, dict):
+            sec["access_scope"] = copy.deepcopy(saved_scope)
+
+    if target.get("agent_persona"):
+        feat["agent_persona"] = str(target["agent_persona"])
+
+    cfg.save(c)
+    security.audit_log("profile_applied", f"id={pid} name={target.get('name', pid)!r}")
+    return {"profile": target, "config": cfg.get_redacted()}
+
+
+def delete_custom_profile(profile_id: str) -> tuple[bool, str]:
+    pid = str(profile_id or "").strip()
+    if any(b["id"] == pid for b in _builtin_profiles()):
+        return False, "Cannot delete a built-in profile."
+    customs = _load_custom_profiles()
+    kept = [p for p in customs if p.get("id") != pid]
+    if len(kept) == len(customs):
+        return False, f"Profile not found: {pid}"
+    _save_custom_profiles(kept)
+    security.audit_log("profile_deleted", f"id={pid}")
+    return True, f"Deleted profile '{pid}'"

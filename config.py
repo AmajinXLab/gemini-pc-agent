@@ -24,6 +24,17 @@ import platform_os as pos
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "config.json"
 
+
+def get_app_version() -> str:
+    vp = BASE_DIR / "VERSION"
+    try:
+        return vp.read_text(encoding="utf-8").strip() or "1.2.1"
+    except OSError:
+        return "1.2.1"
+
+
+APP_VERSION = get_app_version()
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "version": 1,
     "server": {
@@ -80,6 +91,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "prompt_library": True,
         "scheduled_tasks": True,
         "memory_file": "memory.md",
+        "agent_persona": "coding",
+        "obsidian_vault_dir": "",
         "obsidian_export_dir": "",
         "tool_cache": True,
         "notifications": {

@@ -605,8 +605,85 @@
     }
   }
 
+  async function loadProfiles() {
+    const grid = $("profilesGrid");
+    if (!grid) return;
+    const r = await api("/api/profiles");
+    if (!r.ok) return;
+    const data = await r.json();
+    const active = data.active_profile || "";
+    const applyLabel = (window.I18N && window.I18N.t("prof_apply_btn")) || "Apply";
+    grid.innerHTML = "";
+
+    for (const p of data.profiles || []) {
+      const card = document.createElement("div");
+      card.className = "scope-opt";
+      card.style.cursor = "default";
+      if (p.id === active) {
+        card.style.borderColor = "var(--primary)";
+      }
+
+      const head = document.createElement("div");
+      head.className = "row-between";
+      const title = document.createElement("strong");
+      title.textContent = p.name;
+      head.appendChild(title);
+      if (p.id === active) {
+        const b = document.createElement("span");
+        b.className = "badge ok-bg";
+        b.textContent = "ACTIVE";
+        head.appendChild(b);
+      }
+
+      const desc = document.createElement("span");
+      desc.textContent = p.description || "";
+
+      const actions = document.createElement("div");
+      actions.className = "controls";
+      actions.style.marginTop = "8px";
+
+      const applyBtn = document.createElement("button");
+      applyBtn.type = "button";
+      applyBtn.className = p.id === active ? "btn-mini" : "btn primary";
+      applyBtn.style.padding = "4px 10px";
+      applyBtn.style.fontSize = "0.78rem";
+      applyBtn.textContent = applyLabel;
+      applyBtn.addEventListener("click", async () => {
+        const res = await api(`/api/profiles/${encodeURIComponent(p.id)}/apply`, { method: "POST" });
+        const d = await res.json();
+        if (res.ok) {
+          showToast(`Profile '${p.name}' applied (hot-reload).`);
+          await loadSecurityTab();
+        } else {
+          showToast(`Failed: ${d.error}`);
+        }
+      });
+      actions.appendChild(applyBtn);
+
+      if (!p.builtin) {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn-mini";
+        delBtn.textContent = "Delete";
+        delBtn.addEventListener("click", async () => {
+          if (!confirm(`Delete profile '${p.name}'?`)) return;
+          const res = await api(`/api/profiles/${encodeURIComponent(p.id)}`, { method: "DELETE" });
+          if (res.ok) {
+            showToast(`Profile '${p.name}' deleted.`);
+            await loadProfiles();
+          }
+        });
+        actions.appendChild(delBtn);
+      }
+
+      card.append(head, desc, actions);
+      grid.appendChild(card);
+    }
+  }
+
   // --- Security & Undo tab ---
   async function loadSecurityTab() {
+    await loadProfiles();
     await loadConfig();
     const sec = (state.config && state.config.security) || {};
     const scope = sec.access_scope || { mode: "full", allowed_projects: [], allowed_apps: [], restrict_global_gui: true };
@@ -1015,6 +1092,16 @@
     $("memoryText").value = d.content || "";
   }
 
+  async function loadAgentRules() {
+    if (!$("agentRulesText")) return;
+    const r = await api("/api/agent-rules");
+    if (!r.ok) return;
+    const d = await r.json();
+    $("agentRulesText").value = d.content || "";
+    if ($("agentPersonaSelect") && d.persona) $("agentPersonaSelect").value = d.persona;
+    if ($("agentPersonaBadge") && d.persona) $("agentPersonaBadge").textContent = d.persona;
+  }
+
   async function loadTasks() {
     const r = await api("/api/tasks");
     const data = await r.json();
@@ -1160,7 +1247,7 @@
     if (name === "mcpext") loadMcpExternal();
     if (name === "security") loadSecurityTab();
     if (name === "gallery") { loadShots(); loadJobs(); loadRecentCommands(); }
-    if (name === "prompts") { loadPrompts(); loadMemory(); }
+    if (name === "prompts") { loadPrompts(); loadMemory(); loadAgentRules(); }
     if (name === "tasks") loadTasks();
     if (name === "settings") loadConfig();
     if (name === "audit") loadAudit();
@@ -1306,6 +1393,29 @@
   $("refreshAprBtn").addEventListener("click", loadApprovals);
   $("refreshUndoBtn").addEventListener("click", loadUndo);
   $("securityForm").addEventListener("submit", saveSecurity);
+
+  if ($("profileSaveForm")) {
+    $("profileSaveForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const name = $("profNameInput").value.trim();
+      const description = $("profDescInput").value.trim();
+      if (!name) return;
+      const r = await api("/api/profiles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, description }),
+      });
+      const d = await r.json();
+      if (r.ok) {
+        $("profNameInput").value = "";
+        $("profDescInput").value = "";
+        showToast(`Saved profile '${d.profile.name}'.`);
+        await loadProfiles();
+      } else {
+        showToast(`Save failed: ${d.error}`);
+      }
+    });
+  }
 
   $("autostartToggle").addEventListener("change", async (ev) => {
     const enabled = ev.target.checked;
@@ -1513,6 +1623,45 @@
   });
   $("reloadMemoryBtn").addEventListener("click", loadMemory);
 
+  if ($("applyPersonaBtn")) {
+    $("applyPersonaBtn").addEventListener("click", async () => {
+      const persona = $("agentPersonaSelect").value;
+      const r = await api("/api/agent-rules/preset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ persona }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok) {
+        $("agentRulesText").value = d.content || "";
+        if ($("agentPersonaBadge")) $("agentPersonaBadge").textContent = d.persona || persona;
+        showToast(`Persona '${d.persona || persona}' applied to AGENT_RULES.md. Restart MCP Server to apply live instructions.`);
+      } else {
+        showToast(`Failed: ${d.error || r.status}`);
+      }
+    });
+  }
+  if ($("saveRulesBtn")) {
+    $("saveRulesBtn").addEventListener("click", async () => {
+      const persona = $("agentPersonaSelect") ? $("agentPersonaSelect").value : "custom";
+      const r = await api("/api/agent-rules", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: $("agentRulesText").value, persona }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok) {
+        if ($("agentPersonaBadge")) $("agentPersonaBadge").textContent = d.persona || persona;
+        showToast("AGENT_RULES.md saved. Restart MCP Server to apply live instructions.");
+      } else {
+        showToast(`Failed: ${d.error || r.status}`);
+      }
+    });
+  }
+  if ($("reloadRulesBtn")) {
+    $("reloadRulesBtn").addEventListener("click", loadAgentRules);
+  }
+
   $("exportObsidianBtn").addEventListener("click", async () => {
     const r = await api("/api/export/obsidian", {
       method: "POST",
@@ -1550,9 +1699,39 @@
     }
   });
 
+  async function checkForUpdates(force = false) {
+    try {
+      const r = await api("/api/update/check" + (force ? "?force=1" : ""));
+      if (!r.ok) return;
+      const d = await r.json();
+      const banner = $("updateBanner");
+      if (!banner) return;
+      if (d.update_available && d.latest && localStorage.getItem("gpa_dismiss_ver") !== d.latest) {
+        const tpl = (window.I18N && window.I18N.t("upd_available")) || "New version {latest} is available (current: {current}).";
+        $("updateBannerText").textContent = tpl.replace("{latest}", d.latest).replace("{current}", d.current || "");
+        if (d.release_url) $("updateReleaseLink").href = d.release_url;
+        banner.dataset.latest = d.latest;
+        banner.classList.remove("hidden");
+      } else {
+        banner.classList.add("hidden");
+      }
+    } catch {}
+  }
+
+  if ($("dismissUpdateBtn")) {
+    $("dismissUpdateBtn").addEventListener("click", () => {
+      const banner = $("updateBanner");
+      if (banner) {
+        if (banner.dataset.latest) localStorage.setItem("gpa_dismiss_ver", banner.dataset.latest);
+        banner.classList.add("hidden");
+      }
+    });
+  }
+
   async function bootAuthenticated() {
     showApp();
     startSSE();
+    checkForUpdates(false).catch(() => {});
     const r = await api("/api/logs/audit?limit=15");
     const data = await r.json();
     $("liveLogBox").innerHTML = "";

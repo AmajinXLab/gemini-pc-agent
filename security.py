@@ -109,6 +109,10 @@ TOOL_CATALOG: list[dict[str, Any]] = [
     {"name": "git_diff", "category": "Git", "read_only": True},
     {"name": "git_branch", "category": "Git", "read_only": False},
     {"name": "git_commit", "category": "Git", "read_only": False},
+    {"name": "obsidian_list", "category": "Obsidian", "read_only": True},
+    {"name": "obsidian_search", "category": "Obsidian", "read_only": True},
+    {"name": "obsidian_read", "category": "Obsidian", "read_only": True},
+    {"name": "obsidian_write", "category": "Obsidian", "read_only": False},
 ]
 
 TOOL_META_BY_NAME: dict[str, dict[str, Any]] = {t["name"]: t for t in TOOL_CATALOG}

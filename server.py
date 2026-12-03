@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import agent_brain
 import config as cfg
 import platform_os as pos
 import security
@@ -57,6 +58,7 @@ from tools import files_ext as _tools_files_ext
 from tools import git_tools as _tools_git
 from tools import jobs as _tools_jobs
 from tools import mcp_bridge as _mcp_bridge
+from tools import obsidian as _tools_obsidian
 from tools import power_sys as _tools_power_sys
 from tools import productivity as _tools_productivity
 from tools import uia as _tools_uia
@@ -200,12 +202,7 @@ KEEP_ALIVE_TIMEOUT = max(15, int(_SRV_CFG.get("keep_alive_timeout", 120) or 120)
 
 mcp = PolicyFastMCP(
     name="WindowsPCAgent",
-    instructions=(
-        "Control the user's Windows PC. You can run shell commands, read/write "
-        "files, take screenshots to SEE the screen, and control mouse + keyboard. "
-        "Always take a screenshot before and after GUI actions so you can verify "
-        "what happened. Destructive tools require user confirmation."
-    ),
+    instructions=agent_brain.build_mcp_instructions(),
     host=HOST,
     port=PORT,
     streamable_http_path="/mcp",
@@ -1043,6 +1040,7 @@ _tools_window_ext.register(mcp)
 _tools_power_sys.register(mcp)
 _tools_browser.register(mcp)
 _tools_git.register(mcp)
+_tools_obsidian.register(mcp)
 
 
 # --------------------------------------------------------------------------
@@ -1070,6 +1068,27 @@ def resource_recent_logs() -> str:
         return "(no audit log entries yet)"
     lines = ACTION_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
     return "\n".join(lines[-40:])
+
+
+@mcp.resource("pc://agent/rules")
+def resource_agent_rules() -> str:
+    """Agentic Brain rules (`AGENT_RULES.md`) and active persona metadata."""
+    data = agent_brain.load_rules()
+    return f"# Active Persona: {data['persona']}\n\n{data['content']}"
+
+
+@mcp.prompt()
+def agent_bootstrap(task: str = "") -> str:
+    """Bootstrap prompt combining AGENT_RULES.md, persistent memory, and optional task."""
+    data = agent_brain.load_rules()
+    mem = resource_memory()
+    task_line = f"\n\nCurrent Task:\n{task.strip()}" if task.strip() else ""
+    return (
+        f"Follow these Agentic Brain rules (persona={data['persona']}):\n\n"
+        f"{data['content']}\n\n"
+        f"Persistent Memory (`memory.md`):\n{mem}"
+        f"{task_line}"
+    )
 
 
 @mcp.prompt()

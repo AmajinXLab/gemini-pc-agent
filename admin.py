@@ -48,8 +48,10 @@ from starlette.responses import FileResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+import agent_brain
 import config as cfg
 import platform_os as pos
+import profiles as profiles_mod
 import security
 from tools import jobs as jobs_mod
 from tools import mcp_bridge as mcp_bridge_mod
@@ -103,6 +105,9 @@ _SYS_HISTORY: deque[dict[str, Any]] = deque(maxlen=30)
 _LOGIN_FAILS: dict[str, list[float]] = {}
 _SESSION_LAST_SEEN: dict[str, float] = {}
 _PENDING_TOTP_SECRET: str | None = None
+GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/AmajinXLab/gemini-pc-agent/releases/latest"
+UPDATE_CACHE_TTL_SEC = 6 * 3600
+_UPDATE_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
 
 # ---------------------------------------------------------------------------
@@ -427,6 +432,7 @@ async def health(_request: Request) -> JSONResponse:
         {
             "status": "ok",
             "service": "WindowsPCAgentAdmin",
+            "version": cfg.get_app_version(),
             "bind": ADMIN_HOST,
             "port": c["admin"]["port"],
             "mcp_port": c["server"]["port"],
@@ -434,6 +440,72 @@ async def health(_request: Request) -> JSONResponse:
             "now": datetime.now().isoformat(timespec="seconds"),
         }
     )
+
+
+def _parse_semver(tag: str) -> tuple[int, ...]:
+    cleaned = str(tag or "").strip().lstrip("vV").split("-", 1)[0]
+    parts: list[int] = []
+    for seg in cleaned.split("."):
+        m = re.match(r"^(\d+)", seg.strip())
+        parts.append(int(m.group(1)) if m else 0)
+    return tuple(parts) if parts else (0,)
+
+
+def _check_github_update(force: bool = False) -> dict[str, Any]:
+    now = time.time()
+    cached_data = _UPDATE_CACHE.get("data")
+    if not force and cached_data is not None and (now - float(_UPDATE_CACHE.get("ts") or 0.0)) < UPDATE_CACHE_TTL_SEC:
+        return {**cached_data, "cached": True}
+
+    current = cfg.get_app_version()
+    fallback_url = "https://github.com/AmajinXLab/gemini-pc-agent/releases"
+    checked_at = datetime.now().isoformat(timespec="seconds")
+    try:
+        req = urllib.request.Request(
+            GITHUB_LATEST_RELEASE_URL,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": f"GeminiPCAgent/{current}",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+        latest = str(raw.get("tag_name") or "").strip()
+        rel_url = str(raw.get("html_url") or fallback_url).strip()
+        rel_name = str(raw.get("name") or latest).strip()
+        update_avail = bool(latest) and _parse_semver(latest) > _parse_semver(current)
+        result = {
+            "current": current,
+            "latest": latest,
+            "update_available": update_avail,
+            "release_url": rel_url,
+            "release_name": rel_name,
+            "checked_at": checked_at,
+            "cached": False,
+        }
+        _UPDATE_CACHE["ts"] = now
+        _UPDATE_CACHE["data"] = result
+        return result
+    except Exception as exc:
+        return {
+            "current": current,
+            "latest": "",
+            "update_available": False,
+            "release_url": fallback_url,
+            "release_name": "",
+            "checked_at": checked_at,
+            "cached": False,
+            "error": str(exc),
+        }
+
+
+async def api_update_check(request: Request) -> JSONResponse:
+    err = _require_auth(request)
+    if err:
+        return err
+    force = request.query_params.get("force", "0") in ("1", "true", "yes")
+    res = await asyncio.to_thread(_check_github_update, force=force)
+    return JSONResponse(res)
 
 
 def _totp_is_active() -> bool:
@@ -1414,6 +1486,94 @@ async def api_mcp_servers_test(request: Request) -> JSONResponse:
     return JSONResponse(result, status_code=200 if result.get("ok") else 502)
 
 
+async def api_profiles_get(request: Request) -> JSONResponse:
+    err = _require_auth(request)
+    if err:
+        return err
+    return JSONResponse(profiles_mod.list_profiles())
+
+
+async def api_profiles_post(request: Request) -> JSONResponse:
+    err = _require_auth(request, mutating=True)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    try:
+        item = profiles_mod.save_custom_profile(body.get("name", ""), body.get("description", ""))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "profile": item})
+
+
+async def api_profiles_apply(request: Request) -> JSONResponse:
+    err = _require_auth(request, mutating=True)
+    if err:
+        return err
+    pid = request.path_params.get("profile_id", "")
+    try:
+        res = profiles_mod.apply_profile(pid)
+    except KeyError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    return JSONResponse({"ok": True, **res})
+
+
+async def api_profiles_delete(request: Request) -> JSONResponse:
+    err = _require_auth(request, mutating=True)
+    if err:
+        return err
+    pid = request.path_params.get("profile_id", "")
+    ok, msg = profiles_mod.delete_custom_profile(pid)
+    if not ok:
+        status = 400 if "built-in" in msg.lower() else 404
+        return JSONResponse({"error": msg}, status_code=status)
+    return JSONResponse({"ok": True, "message": msg})
+
+
+async def api_agent_rules_get(request: Request) -> JSONResponse:
+    err = _require_auth(request)
+    if err:
+        return err
+    return JSONResponse(agent_brain.load_rules())
+
+
+async def api_agent_rules_put(request: Request) -> JSONResponse:
+    err = _require_auth(request, mutating=True)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    content = str(body.get("content", ""))
+    persona = body.get("persona")
+    try:
+        res = agent_brain.save_rules(content, persona=persona)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, **res})
+
+
+async def api_agent_rules_preset(request: Request) -> JSONResponse:
+    err = _require_auth(request, mutating=True)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    preset = str(body.get("persona", "") or body.get("preset", "")).strip()
+    if not preset:
+        return JSONResponse({"error": "Missing 'persona' preset id."}, status_code=400)
+    try:
+        res = agent_brain.apply_persona_preset(preset)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, **res})
+
+
 async def api_control_emergency(request: Request) -> JSONResponse:
     """F-208 Emergency Kill: rotate MCP secret token, disable exposure, and stop all processes."""
     err = _require_auth(request, mutating=True)
@@ -1572,6 +1732,7 @@ def build_app():
         Route("/api/logout", api_logout, methods=["POST"]),
         Route("/api/me", api_me, methods=["GET"]),
         Route("/api/status", api_status, methods=["GET"]),
+        Route("/api/update/check", api_update_check, methods=["GET"]),
         Route("/api/system", api_system, methods=["GET"]),
         Route("/api/config", api_config_get, methods=["GET"]),
         Route("/api/config", api_config_put, methods=["PUT"]),
@@ -1606,12 +1767,19 @@ def build_app():
         Route("/api/jobs/{job_id:str}/stop", api_jobs_stop, methods=["POST"]),
         Route("/api/memory", api_memory_get, methods=["GET"]),
         Route("/api/memory", api_memory_put, methods=["PUT"]),
+        Route("/api/agent-rules", api_agent_rules_get, methods=["GET"]),
+        Route("/api/agent-rules", api_agent_rules_put, methods=["PUT"]),
+        Route("/api/agent-rules/preset", api_agent_rules_preset, methods=["POST"]),
         Route("/api/commands/recent", api_commands_recent, methods=["GET"]),
         Route("/api/commands/rerun", api_commands_rerun, methods=["POST"]),
         Route("/api/export/obsidian", api_export_obsidian, methods=["POST"]),
         Route("/api/autostart", api_autostart_get, methods=["GET"]),
         Route("/api/autostart", api_autostart_post, methods=["POST"]),
         Route("/api/apps/open", api_apps_open, methods=["GET"]),
+        Route("/api/profiles", api_profiles_get, methods=["GET"]),
+        Route("/api/profiles", api_profiles_post, methods=["POST"]),
+        Route("/api/profiles/{profile_id:str}/apply", api_profiles_apply, methods=["POST"]),
+        Route("/api/profiles/{profile_id:str}", api_profiles_delete, methods=["DELETE"]),
         Route("/api/mcp-servers", api_mcp_servers_get, methods=["GET"]),
         Route("/api/mcp-servers", api_mcp_servers_post, methods=["POST"]),
         Route("/api/mcp-servers/{server_id:str}", api_mcp_servers_delete, methods=["DELETE"]),

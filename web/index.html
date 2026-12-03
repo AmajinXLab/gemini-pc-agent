@@ -140,7 +140,7 @@
         </button>
         <button class="nav-btn" data-tab="tools">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-          <span data-i18n="nav_tools">Tools (54)</span>
+          <span data-i18n="nav_tools">Tools (58)</span>
         </button>
         <button class="nav-btn" data-tab="mcpext">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6M12 16v6M4.93 4.93l4.24 4.24M14.83 14.83l4.24 4.24M2 12h6M16 12h6M4.93 19.07l4.24-4.24M14.83 9.17l4.24-4.24"/><circle cx="12" cy="12" r="3"/></svg>
@@ -266,6 +266,13 @@
       </header>
 
       <div id="toast" class="toast hidden"></div>
+      <div id="updateBanner" class="banner hidden" role="status">
+        <span id="updateBannerText"></span>
+        <div class="controls">
+          <a id="updateReleaseLink" class="btn primary" href="https://github.com/AmajinXLab/gemini-pc-agent/releases" target="_blank" rel="noopener noreferrer" data-i18n="upd_view_release">View Release</a>
+          <button type="button" id="dismissUpdateBtn" class="btn ghost" data-i18n="upd_dismiss">Dismiss</button>
+        </div>
+      </div>
 
       <!-- TAB 1: DASHBOARD (FigCraft 310 / 658 / 1490) -->
       <section id="tab-dashboard" class="tab-panel active">
@@ -606,6 +613,19 @@
 
       <!-- TAB 4: SECURITY & UNDO (FigCraft 943) -->
       <section id="tab-security" class="tab-panel">
+        <div id="profilesPanel" class="panel-box">
+          <div class="panel-head">
+            <div class="panel-title"><span data-i18n="prof_head">Security &amp; Behavior Profiles</span> <span class="badge ok-bg">Hot-Reload</span></div>
+            <span class="muted">1-click presets combining Access Scope, Tool Policy &amp; Agent Persona</span>
+          </div>
+          <div id="profilesGrid" class="scope-grid"></div>
+          <form id="profileSaveForm" class="filter-bar" style="margin-top:12px">
+            <input id="profNameInput" type="text" placeholder="Custom profile name (e.g. Weekend Lab)" required style="max-width:240px">
+            <input id="profDescInput" type="text" placeholder="Short description (optional)">
+            <button type="submit" class="btn primary" data-i18n="prof_save_btn">Save Current as Profile</button>
+          </form>
+        </div>
+
         <form id="scopeForm" class="panel-box">
           <div class="panel-head">
             <div class="panel-title"><span data-i18n="scope_head">Agent Access Scope Mode</span> <span class="badge ok-bg">Hot-Reload</span></div>
@@ -779,6 +799,27 @@
             </div>
           </div>
         </div>
+
+        <div class="panel-box" style="margin-top:16px">
+          <div class="panel-head">
+            <div class="panel-title">Agentic Brain <code>AGENT_RULES.md</code> <span class="badge ok-bg" id="agentPersonaBadge">coding</span></div>
+            <div class="controls" style="margin:0">
+              <select id="agentPersonaSelect">
+                <option value="coding">Senior Software Engineer</option>
+                <option value="assistant">Personal PC Assistant</option>
+                <option value="obsidian">Obsidian Knowledge Curator</option>
+                <option value="custom">Custom Rules</option>
+              </select>
+              <button type="button" id="applyPersonaBtn" class="btn-mini">Apply Persona</button>
+            </div>
+          </div>
+          <p class="muted" style="margin:0 0 10px">Injected automatically into MCP server instructions and exposed at <code>pc://agent/rules</code>.</p>
+          <textarea id="agentRulesText" rows="10" style="width:100%" placeholder="Write behavioral instructions for the AI Agent..."></textarea>
+          <div class="controls" style="margin-top:10px">
+            <button type="button" id="saveRulesBtn" class="btn primary">Save Rules</button>
+            <button type="button" id="reloadRulesBtn" class="btn ghost">Reload</button>
+          </div>
+        </div>
       </section>
 
       <!-- TAB: SCHEDULED TASKS -->
@@ -863,6 +904,12 @@
             <label>Audit Max Bytes <input name="logging.audit_max_bytes" type="number" min="1048576"></label>
             <label class="check-row"><input name="logging.record_tool_args" type="checkbox"> Record tool arguments</label>
             <label class="check-row"><input name="logging.record_duration" type="checkbox"> Record execution duration</label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Obsidian &amp; Agent Brain <span class="badge ok-bg">Hot-Reload</span></legend>
+            <label>Obsidian Vault Directory <input name="features.obsidian_vault_dir" type="text" placeholder="D:\Obsidian\MyVault or /home/user/Vault"></label>
+            <label>Obsidian Export Directory (optional) <input name="features.obsidian_export_dir" type="text" placeholder="Leave blank for logs/obsidian"></label>
           </fieldset>
 
           <div class="form-actions">

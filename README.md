@@ -13,7 +13,7 @@ Gemini Web (gemini.google.com)                 Your Browser (localhost ONLY)
 Tailscale Funnel / Serve (or Cloudflare)       Local Admin Dashboard (admin.py)
         │  → http://127.0.0.1:8767                     │  (admin-token.txt + CSRF + TOTP)
         ▼                                              │
-WindowsPCAgent (server.py — 54+ MCP tools) ◄── config.json ──► watchdog.py
+WindowsPCAgent (server.py — 58 MCP tools) ◄── config.json ──► watchdog.py
         │                                                       (auto-restart + scheduler)
         ▼
 Windows 10/11 or Linux Desktop/Headless + External MCP Hub (mcp_servers.json)
@@ -23,24 +23,27 @@ Windows 10/11 or Linux Desktop/Headless + External MCP Hub (mcp_servers.json)
 
 ## Key Features
 
-- **54 Built-in MCP Tools + 3 Resources + 2 Prompts**:
+- **58 Built-in MCP Tools + 4 Resources + 3 Prompts**:
   - **Shell & Background Jobs**: `run_command` (PowerShell/cmd), `start_job`, `get_job_output`, `list_jobs`, `stop_job`
   - **Files & Images**: `read_file` (line ranges + mtime cache), `edit_file` (partial patch), `write_file`, `read_image`, `list_directory`, `search_files`, `delete_path`, `move_path`
   - **Screen & Windows UI Automation**: `take_screenshot` (multi-monitor, region, window, coordinate grid overlay, JPEG/resize), `get_screen_info`, `inspect_ui`, `click_element`
   - **Mouse, Keyboard & Window Control**: `mouse_*`, `type_text`, `press_key`, `clipboard`, `clipboard_history`, `clipboard_image`, `list_windows`, `focus_window`, `close_window`, `wait_for_window`, `sleep_seconds`, `resize_move_window`, `set_window_state`
   - **Browser Automation (Playwright)**: `browser_open`, `browser_click`, `browser_type`, `browser_read`, `browser_screenshot`, `browser_close`
   - **Git & System Power**: `git_status`, `git_diff`, `git_branch`, `git_commit`, `get_system_info`, `list_processes`, `kill_process`, `open_application`, `prevent_sleep`, `get_battery_info`, `set_volume`, `lock_screen`
+  - **Obsidian Vault (Native)**: `obsidian_list`, `obsidian_search`, `obsidian_read`, `obsidian_write` (strict vault confinement + Undo snapshots)
   - **Productivity**: `notify_user` (Windows Toast / ntfy), `memory_read`, `memory_write`
-  - **MCP Resources**: `pc://system/summary`, `pc://memory`, `pc://logs/recent`
-  - **MCP Prompts**: `daily_health_check`, `safe_workspace_cleanup`
+  - **MCP Resources**: `pc://system/summary`, `pc://memory`, `pc://logs/recent`, `pc://agent/rules`
+  - **MCP Prompts**: `daily_health_check`, `safe_workspace_cleanup`, `agent_bootstrap`
+- **Agentic Brain (`AGENT_RULES.md`)**: Choose from 4 persona presets (`coding`, `assistant`, `obsidian`, `custom`) or write custom instructions editable in the Dashboard, automatically injected into MCP server instructions and exposed at `pc://agent/rules`.
 - **Multi-App External MCP Hub**: Connect other MCP servers (`stdio`, `http`, or `sse` — e.g., Obsidian, Notion, Blender, SQLite) from the Dashboard and expose them through the same Gemini endpoint (`<server_id>__<tool>`).
 - **Granular Security & Control**:
+  - **Multi-Profile Security Presets**: 1-click switch between `safe_coding`, `read_only`, and `full_control` or create custom profiles (`profiles.json`).
   - **Access Scope Modes**: `Full Access`, `Project Folders Only`, `Apps Only`, or `Project + Apps` (hot-reload).
   - **Per-Tool Policies**: `allow` / `ask` / `deny` (denied tools are dynamically hidden from `list_tools`).
   - **Live Approval Queue**: Tools set to `ask` pause and show an impact card in the Dashboard for 1-click Approve/Deny.
   - **Undo Stack + Diff Viewer**: Automatic snapshots before `write_file`/`edit_file`/`delete_path`/`move_path` with 1-click restore.
   - **Hardening**: Separate MCP & Admin tokens, constant-time verification, CSRF protection, optional TOTP 2FA, sliding-window rate limiter, command regex denylist, stdout secret redaction, and **Emergency Kill**.
-- **Offline-First Local Admin Dashboard (`http://127.0.0.1:8768`)**: Zero npm/CDN dependencies, **Dark & Light theme toggle**, **5-language switcher** (`English`, `Bahasa Indonesia`, `中文`, `日本語`, `Español`), configurable persistent login duration (`2h`–`30d`), SSE live status & audit log stream, CPU/RAM/Disk sparklines, Windows Autostart ON/OFF toggle, screenshot gallery, prompt library, persistent `memory.md` editor, and local scheduled tasks.
+- **Offline-First Local Admin Dashboard (`http://127.0.0.1:8768`)**: Zero npm/CDN dependencies, **Update Notification Banner** (`GET /api/update/check`), **Dark & Light theme toggle**, **5-language switcher** (`English`, `Bahasa Indonesia`, `中文`, `日本語`, `Español`), configurable persistent login duration (`2h`–`30d`), SSE live status & audit log stream, CPU/RAM/Disk sparklines, Windows Autostart ON/OFF toggle, screenshot gallery, prompt library, persistent `memory.md` & `AGENT_RULES.md` editors, and local scheduled tasks.
 
 ---
 
@@ -70,7 +73,12 @@ If you want a permanent HTTPS URL that never changes across restarts:
    If Funnel is not enabled on your tailnet yet, Tailscale will print an approval link — open it in your browser and click **Enable Funnel**.
    > Want private tailnet-only access instead of public Funnel? Switch `tunnel.expose` to `"private"` in the Dashboard **Settings** tab (uses `tailscale serve`).
 
-### 2. Download & Run Setup
+### 2. 1-Line Installer or Manual Setup
+Fastest — install or update with one PowerShell command:
+```powershell
+irm https://raw.githubusercontent.com/AmajinXLab/gemini-pc-agent/main/install.ps1 | iex
+```
+Or clone and run manually:
 ```powershell
 git clone https://github.com/AmajinXLab/gemini-pc-agent.git
 cd gemini-pc-agent
@@ -104,7 +112,12 @@ From here you can toggle **Windows Autostart (ON/OFF)**, set **Access Scope** (`
 
 Works on **Linux Desktop (X11 & Wayland)** and **Headless / VPS servers** using the exact same repository.
 
-### 1. Download & Run Setup
+### 1. 1-Line Installer or Manual Setup
+Fastest — install or update with one command:
+```bash
+curl -fsSL https://raw.githubusercontent.com/AmajinXLab/gemini-pc-agent/main/install.sh | bash
+```
+Or clone and run manually:
 ```bash
 git clone https://github.com/AmajinXLab/gemini-pc-agent.git
 cd gemini-pc-agent
@@ -171,6 +184,7 @@ chmod +x setup.sh start.sh new-token.sh
 .\.venv\Scripts\python.exe .\tests\test_phase5.py
 .\.venv\Scripts\python.exe .\tests\test_phase6a.py
 .\.venv\Scripts\python.exe .\tests\test_phase6b.py
+.\.venv\Scripts\python.exe .\tests\test_phase7.py
 ```
 
 ## Troubleshooting: Frequent Disconnects

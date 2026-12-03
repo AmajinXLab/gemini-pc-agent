@@ -68,6 +68,8 @@
     "prompt_library": true,
     "scheduled_tasks": true,
     "memory_file": "memory.md",
+    "agent_persona": "coding",
+    "obsidian_vault_dir": "",
     "obsidian_export_dir": "",
     "tool_cache": true,
     "notifications": {

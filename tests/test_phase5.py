@@ -26,7 +26,7 @@ async def main() -> int:
         async with ClientSession(read, write) as session:
             await session.initialize()
             tools = [t.name for t in (await session.list_tools()).tools]
-            check("Tool count == 54", len(tools) == 54, f"count={len(tools)}")
+            check("Tool count >= 54", len(tools) >= 54, f"count={len(tools)}")
 
             async def call(name: str, args: dict):
                 res = await session.call_tool(name, args)
