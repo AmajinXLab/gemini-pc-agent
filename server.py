@@ -166,12 +166,24 @@ class PolicyFastMCP(FastMCP):
             if not ok_cmd:
                 raise ToolError(reason_cmd)
 
-        # 5. Approval workflow when policy == 'ask' (F-204)
+        # 5. Approval workflow when policy == 'ask' (F-204) — Phase 0: 8s cap, pending ticket
         if policy == "ask":
             approved, reason_apr = await anyio.to_thread.run_sync(
                 security.request_approval, name, args
             )
             if not approved:
+                # Phase 0: Check for structured pending ticket response
+                if reason_apr.startswith("PENDING_APPROVAL:"):
+                    # Return structured pending ticket response instead of error
+                    parts = reason_apr.split(":", 2)
+                    if len(parts) == 3:
+                        apr_id, timeout_s = parts[1], parts[2].rstrip("s")
+                        return {
+                            "status": "pending_approval",
+                            "approval_id": apr_id,
+                            "timeout_seconds": int(timeout_s),
+                            "message": f"Approval required for '{name}'. Waiting for dashboard decision (timeout: {timeout_s}s).",
+                        }
                 raise ToolError(reason_apr)
 
         # 6. Pre-mutation undo snapshot (F-206)

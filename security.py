@@ -1114,25 +1114,58 @@ def decide_approval(approval_id: str, decision: str) -> tuple[bool, dict[str, An
     return True, target
 
 
-def request_approval(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, str]:
-    """Enqueue an approval request and block (in worker thread) until decided or timed out."""
-    c = cfg.load()
-    timeout_sec = max(5, int((c.get("security", {}) or {}).get("approval_timeout_seconds", 300)))
-    approval_id = f"apr_{int(time.time())}_{secrets.token_hex(4)}"
-    now = time.time()
-    impact = build_impact_preview(tool_name, arguments)
+def _canonicalize_args(arguments: dict[str, Any]) -> str:
+    """Create canonical string representation of arguments for ticket binding."""
+    import json
+    # Sort keys and serialize with consistent separators
+    return json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
-    # Truncate very large argument values for safe dashboard rendering
+
+def _sanitize_args_for_queue(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Sanitize arguments for safe storage in approval queue (truncate + redact)."""
     safe_args: dict[str, Any] = {}
     for k, v in arguments.items():
         s = str(v)
-        safe_args[k] = s if len(s) <= 600 else (s[:600] + f"... [{len(s)} chars]")
+        # Truncate long values
+        if len(s) > 600:
+            s = s[:600] + f"... [{len(s)} chars]"
+        # Redact secrets
+        safe_args[k] = security.sanitize_output(s)
+    return safe_args
+
+
+def request_approval(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, str]:
+    """
+    Two-phase approval with 8-second synchronous cap.
+    
+    Phase 0 changes:
+    - Max 8-second synchronous wait (configurable, default 8s)
+    - Returns structured pending ticket on timeout (no orphan execution)
+    - Single-use approved tickets bound to canonical (tool + args) hash
+    - Args/impact sanitized before writing to queue/audit
+    """
+    c = cfg.load()
+    sec = c.get("security", {})
+    timeout_sec = max(3, min(30, int(sec.get("approval_timeout_seconds", 8))))  # 3-30s, default 8s
+    approval_id = f"apr_{int(time.time())}_{secrets.token_hex(4)}"
+    now = time.time()
+    
+    # Canonical arguments for ticket binding (sorted, JSON-serialized)
+    canon_args = _canonicalize_args(arguments)
+    args_hash = hashlib.sha256(canon_args.encode("utf-8")).hexdigest()[:16]
+    
+    impact = build_impact_preview(tool_name, arguments)
+    safe_impact = security.sanitize_output(impact)
+
+    # Sanitize arguments for queue storage (truncate + redact)
+    safe_args = _sanitize_args_for_queue(arguments)
 
     entry = {
         "id": approval_id,
         "tool": tool_name,
         "args": safe_args,
-        "impact": impact,
+        "args_hash": args_hash,
+        "impact": safe_impact,
         "status": "pending",
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "expires_ts": now + timeout_sec,
@@ -1147,11 +1180,12 @@ def request_approval(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, s
         items.append(entry)
         _write_json_atomic(APPROVALS_FILE, items)
 
-    audit_log("approval_requested", f"id={approval_id} tool={tool_name} impact={impact!r}")
+    audit_log("approval_requested", f"id={approval_id} tool={tool_name} impact={safe_impact!r}")
 
+    # Synchronous wait capped at timeout_sec (max 8s default)
     deadline = now + timeout_sec
     while time.time() < deadline:
-        time.sleep(0.3)
+        time.sleep(0.2)
         items = _read_json_retry(APPROVALS_FILE, [])
         if not isinstance(items, list):
             continue
@@ -1160,23 +1194,35 @@ def request_approval(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, s
             return False, "ERROR: Approval request was removed before decision."
         st = cur.get("status")
         if st == "approved":
+            # Verify args_hash matches (single-use ticket binding)
+            if cur.get("args_hash") != args_hash:
+                return False, "ERROR: Approval ticket invalid (arguments changed)."
+            # Consume the ticket (mark as used)
+            with _file_lock:
+                items = _read_json_retry(APPROVALS_FILE, [])
+                if isinstance(items, list):
+                    for it in items:
+                        if it.get("id") == approval_id and it.get("status") == "approved":
+                            it["status"] = "used"
+                            it["decided_at"] = datetime.now().isoformat(timespec="seconds")
+                    _write_json_atomic(APPROVALS_FILE, items)
             return True, ""
         if st == "denied":
             return False, f"ERROR: Action '{tool_name}' was DENIED by user via dashboard."
         if st == "expired":
             return False, f"ERROR: Approval for '{tool_name}' timed out after {timeout_sec}s (auto-denied)."
 
-    # Timed out: mark expired
+    # Timeout: return structured pending ticket (NO orphan execution)
     with _file_lock:
         items = _read_json_retry(APPROVALS_FILE, [])
         if isinstance(items, list):
             for it in items:
                 if it.get("id") == approval_id and it.get("status") == "pending":
-                    it["status"] = "expired"
+                    it["status"] = "pending_ticket"
                     it["decided_at"] = datetime.now().isoformat(timespec="seconds")
             _write_json_atomic(APPROVALS_FILE, items)
-    audit_log("approval_expired", f"id={approval_id} tool={tool_name} timeout={timeout_sec}s")
-    return False, f"ERROR: Approval for '{tool_name}' timed out after {timeout_sec}s (auto-denied)."
+    audit_log("approval_timeout_ticket", f"id={approval_id} tool={tool_name} timeout={timeout_sec}s")
+    return False, f"PENDING_APPROVAL:{approval_id}:{timeout_sec}s"
 
 
 # ---------------------------------------------------------------------------
