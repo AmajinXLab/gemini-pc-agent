@@ -261,7 +261,8 @@ def effective_policy(tool_name: str, config_data: dict[str, Any] | None = None) 
 
     Phase 0: Fail-closed — any tool not in the Authoritative Tool Registry
     evaluates to 'deny'. Unknown, corrupted-policy, or undiscovered tools
-    never fall back to 'allow'.
+    never fall back to 'allow'. External MCP tools default to deny until
+    explicitly reviewed and allowed.
     """
     c = config_data if config_data is not None else cfg.load()
     sec = c.get("security", {})
@@ -284,6 +285,11 @@ def effective_policy(tool_name: str, config_data: dict[str, Any] | None = None) 
     # Read-only tools respect default policy but never escalate to ask/allow implicitly
     if spec.risk_tier == tr.RiskTier.READ_ONLY:
         return default_pol
+
+    # Phase 0: External MCP tools default to deny until explicitly reviewed
+    if spec.source == "external_mcp":
+        # External tools require explicit "allow" override to be accessible
+        return "deny"
 
     # Mutating/destructive tools: require_approval escalates allow->ask
     if sec.get("require_approval") and default_pol == "allow":
@@ -1130,7 +1136,7 @@ def _sanitize_args_for_queue(arguments: dict[str, Any]) -> dict[str, Any]:
         if len(s) > 600:
             s = s[:600] + f"... [{len(s)} chars]"
         # Redact secrets
-        safe_args[k] = security.sanitize_output(s)
+        safe_args[k] = sanitize_output(s)
     return safe_args
 
 
@@ -1155,7 +1161,7 @@ def request_approval(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, s
     args_hash = hashlib.sha256(canon_args.encode("utf-8")).hexdigest()[:16]
     
     impact = build_impact_preview(tool_name, arguments)
-    safe_impact = security.sanitize_output(impact)
+    safe_impact = sanitize_output(impact)
 
     # Sanitize arguments for queue storage (truncate + redact)
     safe_args = _sanitize_args_for_queue(arguments)
