@@ -1,9 +1,16 @@
-"""Multi-App External MCP Hub / Bridge (F-603).
+"""Multi-App External MCP Hub / Bridge (F-603) — Phase 0: Default-Deny Governance.
 
 Reads `mcp_servers.json` in the project root, connects to enabled external MCP
 servers (`stdio`, `http`, or `sse`), exposes their tools on `WindowsPCAgent`
 under `<server_id>__<tool_name>`, and forwards calls through the same security
 policy, rate-limit, approval, and audit pipeline.
+
+Phase 0 changes:
+- New servers default to enabled=false (default-deny until explicit admin review)
+- External tools registered with tool_registry (risk_tier=MUTATING, scope_kind=EXTERNAL)
+- Subprocess env isolation: only explicit server env + safe allowlist (no full os.environ)
+- External tool outputs sanitized via security.sanitize_output()
+- Access Scope enforcement on external tools
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.types import Tool as MCPTool
 
 import security
+import tool_registry as tr
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 MCP_SERVERS_FILE = BASE_DIR / "mcp_servers.json"
@@ -32,6 +40,22 @@ _CACHE_TTL_SEC = 45.0
 _cache_mtime: float = -1.0
 _cache_ts: float = 0.0
 _cached_tools: list[MCPTool] = []
+
+# Safe environment variables that external MCP servers may inherit
+_SAFE_ENV_VARS = {
+    "PATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "PYTHONPATH",
+    "NODE_PATH",
+    "PYTHONIOENCODING",
+}
 
 
 def sanitize_server_id(raw: str) -> str:
@@ -51,6 +75,18 @@ def save_servers(servers: list[dict[str, Any]]) -> None:
     security._write_json_atomic(MCP_SERVERS_FILE, {"servers": servers})
     _cache_mtime = -1.0
     _cache_ts = 0.0
+
+
+def _filter_env(env: dict[str, str]) -> dict[str, str]:
+    """Filter environment to safe allowlist + explicit server env (no secrets)."""
+    filtered = {}
+    for k, v in os.environ.items():
+        if k in _SAFE_ENV_VARS:
+            filtered[k] = v
+    # Add explicit server env (these are from config, not inherited secrets)
+    for k, v in (env or {}).items():
+        filtered[str(k)] = str(v)
+    return filtered
 
 
 def validate_server_entry(entry: dict[str, Any]) -> tuple[bool, dict[str, Any] | str]:
@@ -77,6 +113,9 @@ def validate_server_entry(entry: dict[str, Any]) -> tuple[bool, dict[str, Any] |
     if transport in ("http", "sse") and not (url.startswith("http://") or url.startswith("https://")):
         return False, "valid http:// or https:// url is required for http/sse transport."
 
+    # Phase 0: Default to enabled=false (default-deny until explicit admin review)
+    enabled = bool(entry.get("enabled", False))
+
     return True, {
         "id": sid,
         "name": name,
@@ -86,7 +125,7 @@ def validate_server_entry(entry: dict[str, Any]) -> tuple[bool, dict[str, Any] |
         "url": url,
         "headers": {str(k): str(v) for k, v in headers.items()},
         "env": {str(k): str(v) for k, v in env.items()},
-        "enabled": bool(entry.get("enabled", True)),
+        "enabled": enabled,
     }
 
 
@@ -94,9 +133,7 @@ def validate_server_entry(entry: dict[str, Any]) -> tuple[bool, dict[str, Any] |
 async def _open_session(server_cfg: dict[str, Any]):
     transport = server_cfg.get("transport", "stdio")
     if transport == "stdio":
-        merged_env = dict(os.environ)
-        for k, v in (server_cfg.get("env") or {}).items():
-            merged_env[str(k)] = str(v)
+        merged_env = _filter_env(server_cfg.get("env"))
         params = StdioServerParameters(
             command=str(server_cfg["command"]),
             args=[str(a) for a in (server_cfg.get("args") or [])],
@@ -130,6 +167,7 @@ async def discover_server_tools(server_cfg: dict[str, Any], timeout: float = 15.
         async with _open_session(server_cfg) as session:
             resp = await session.list_tools()
             out: list[MCPTool] = []
+            discovered = []
             for t in resp.tools:
                 prefixed = f"{sid}__{t.name}"
                 desc = f"[{sname}] {t.description or ''}".strip()
@@ -143,6 +181,10 @@ async def discover_server_tools(server_cfg: dict[str, Any], timeout: float = 15.
                         annotations=t.annotations,
                     )
                 )
+                discovered.append({"name": t.name, "description": t.description or "", "inputSchema": t.inputSchema})
+            # Register discovered tools with the authoritative registry (default MUTATING, EXTERNAL scope)
+            if discovered:
+                tr.ToolRegistry.register_external_tools(sid, discovered, enabled=True, server_config=server_cfg)
             return out
 
     return await asyncio.wait_for(_do(), timeout=timeout)
@@ -199,11 +241,21 @@ async def call_external_tool(prefixed_name: str, arguments: dict[str, Any], time
     if not srv:
         raise ValueError(f"External MCP server '{sid}' is not enabled.")
 
+    # Phase 0: Enforce Access Scope on external tool call
+    scope_ok, scope_msg, _ = security.check_access_scope(prefixed_name, arguments)
+    if not scope_ok:
+        raise ValueError(scope_msg)
+
     security.audit_log("external_mcp_call", f"server={sid} tool={real_name}")
 
     async def _do():
         async with _open_session(srv) as session:
             res = await session.call_tool(real_name, arguments or {})
+            # Phase 0: Sanitize external tool output
+            if hasattr(res, "content"):
+                for item in res.content:
+                    if hasattr(item, "text") and item.text:
+                        item.text = security.sanitize_output(item.text)
             return res.content
 
     return await asyncio.wait_for(_do(), timeout=timeout)

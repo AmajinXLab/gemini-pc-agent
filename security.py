@@ -368,9 +368,9 @@ _DRIVE_PATH_RE = re.compile(r"""(?<![A-Za-z0-9_])[A-Za-z]:(?:\\|/(?!/))[^\s"'`|;
 def get_access_scope(config_data: dict[str, Any] | None = None) -> dict[str, Any]:
     c = config_data if config_data is not None else cfg.load()
     scope = (c.get("security", {}) or {}).get("access_scope") or {}
-    mode = str(scope.get("mode", "full")).lower()
+    mode = str(scope.get("mode", "project")).lower()  # Phase 0: default 'project' (fail-closed)
     if mode not in ("full", "project", "app", "combined"):
-        mode = "full"
+        mode = "project"
     projects = [str(p).strip() for p in (scope.get("allowed_projects") or []) if str(p).strip()]
     apps = [str(a).strip() for a in (scope.get("allowed_apps") or []) if str(a).strip()]
     restrict_gui = bool(scope.get("restrict_global_gui", True))
