@@ -241,18 +241,19 @@ def _migrate_v1_to_v2(raw: dict[str, Any]) -> tuple[dict[str, Any], dict[str, An
     return merged, report
 
 
-def _enter_safe_recovery_mode(error: Exception) -> dict[str, Any]:
+def _enter_safe_recovery_mode(error: Exception, source_path: Path | None = None) -> dict[str, Any]:
     """
     Phase 0: Safe Recovery Mode for corrupt config files.
     
     Preserves corrupt config as .corrupt.<ts>, loads minimal fail-closed config.
     """
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    corrupt_path = CONFIG_FILE.with_name(f"config.json.corrupt.{timestamp}")
+    src = source_path or CONFIG_FILE
+    corrupt_path = src.with_name(f"config.json.corrupt.{timestamp}")
     
     try:
-        if CONFIG_FILE.exists():
-            shutil.copy2(CONFIG_FILE, corrupt_path)
+        if src.exists():
+            shutil.copy2(src, corrupt_path)
     except OSError:
         pass
     
@@ -284,13 +285,26 @@ def ensure_exists(path: Path = CONFIG_FILE) -> Path:
         return path
 
 
+def _load_json_safe(path: Path, source_path: Path | None = None) -> dict[str, Any]:
+    """Safely load and parse JSON config file, returning empty dict on error."""
+    try:
+        if path.exists():
+            loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                return loaded
+    except (OSError, ValueError) as e:
+        # Phase 0: Corrupt non-main config -> Safe Recovery Mode
+        return _enter_safe_recovery_mode(e, source_path=source_path or path)
+    return {}
+
+
 def load(path: Path = CONFIG_FILE, *, force: bool = False) -> dict[str, Any]:
     """Load config.json with mtime caching, v1->v2 migration, and Safe Recovery Mode."""
     global _cached_mtime, _cached_data
     with _lock:
         if path != CONFIG_FILE:
-            raw = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
-            return _validate(_deep_merge(DEFAULT_CONFIG, raw if isinstance(raw, dict) else {}))
+            raw = _load_json_safe(path, source_path=path)
+            return _validate(_deep_merge(DEFAULT_CONFIG, raw))
 
         try:
             mtime = path.stat().st_mtime
