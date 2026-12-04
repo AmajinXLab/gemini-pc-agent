@@ -20,11 +20,16 @@ PROFILES_FILE = BASE_DIR / "profiles.json"
 
 
 def _builtin_profiles() -> list[dict[str, Any]]:
+    # Phase 0: read_only uses deny-by-default for ALL tools (built-in + external)
+    # Effective policy for unlisted tools becomes 'deny' via security.effective_policy
     read_only_policy = {
-        t["name"]: "allow"
+        t["name"]: "deny"
         for t in security.TOOL_CATALOG
-        if t.get("read_only")
     }
+    # Explicitly allow only read-only tools
+    for t in security.TOOL_CATALOG:
+        if t.get("read_only"):
+            read_only_policy[t["name"]] = "allow"
     return [
         {
             "id": "safe_coding",
@@ -45,12 +50,12 @@ def _builtin_profiles() -> list[dict[str, Any]]:
         {
             "id": "read_only",
             "name": "Read-Only Explorer",
-            "description": "Strict inspection mode: only read-only tools are visible; all file mutations, shell commands, and GUI clicks are hidden.",
+            "description": "Strict inspection mode: only read-only tools are visible; all mutating/destructive/external tools hidden; Access Scope restrictions preserved; Dashboard manual runs blocked.",
             "builtin": True,
             "default_policy": "deny",
             "require_approval": False,
             "tool_policy": read_only_policy,
-            "access_scope_mode": "full",
+            "access_scope_mode": "preserve",  # Phase 0: preserve existing restrictions
             "agent_persona": "assistant",
         },
         {
@@ -135,20 +140,32 @@ def apply_profile(profile_id: str) -> dict[str, Any]:
     sec["tool_policy"] = copy.deepcopy(target.get("tool_policy") or {})
     sec["active_profile"] = pid
 
+    # Phase 0: read_only preserves existing Access Scope restrictions (does not widen)
     if target.get("builtin"):
         cur_scope = dict(sec.get("access_scope") or {})
         projects = list(cur_scope.get("allowed_projects") or [])
         apps = list(cur_scope.get("allowed_apps") or [])
         mode_rule = str(target.get("access_scope_mode") or "full")
-        if mode_rule == "project_if_configured":
+        
+        if mode_rule == "preserve":
+            # read_only: keep existing mode, do NOT widen to full
+            # Only ensure restrict_global_gui is True for safety
+            cur_scope.setdefault("restrict_global_gui", True)
+            sec["access_scope"] = cur_scope
+        elif mode_rule == "project_if_configured":
             new_mode = "project" if projects else "full"
+            cur_scope["mode"] = new_mode
+            cur_scope["allowed_projects"] = projects
+            cur_scope["allowed_apps"] = apps
+            cur_scope.setdefault("restrict_global_gui", True)
+            sec["access_scope"] = cur_scope
         else:
             new_mode = mode_rule if mode_rule in ("full", "project", "app", "combined") else "full"
-        cur_scope["mode"] = new_mode
-        cur_scope["allowed_projects"] = projects
-        cur_scope["allowed_apps"] = apps
-        cur_scope.setdefault("restrict_global_gui", True)
-        sec["access_scope"] = cur_scope
+            cur_scope["mode"] = new_mode
+            cur_scope["allowed_projects"] = projects
+            cur_scope["allowed_apps"] = apps
+            cur_scope.setdefault("restrict_global_gui", True)
+            sec["access_scope"] = cur_scope
     else:
         saved_scope = target.get("access_scope")
         if isinstance(saved_scope, dict):

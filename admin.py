@@ -768,11 +768,18 @@ async def api_tools_policy_put(request: Request) -> JSONResponse:
             sec["default_policy"] = "ask"
             overrides = {}
         elif preset == "read_only":
-            sec["default_policy"] = "allow"
+            # Phase 0: Unified read_only - deny by default, allow only read-only tools
+            # Preserve existing Access Scope restrictions (don't widen to full)
+            sec["default_policy"] = "deny"
+            sec["require_approval"] = False
             overrides = {
                 t["name"]: ("allow" if t["read_only"] else "deny")
                 for t in security.TOOL_CATALOG
             }
+            # Preserve existing Access Scope restrictions
+            cur_scope = dict(sec.get("access_scope") or {})
+            cur_scope.setdefault("restrict_global_gui", True)
+            sec["access_scope"] = cur_scope
         elif preset == "all_allow":
             sec["default_policy"] = "allow"
             sec["require_approval"] = False
@@ -970,6 +977,11 @@ async def api_templates_run(request: Request) -> JSONResponse:
     err = _require_auth(request, mutating=True)
     if err:
         return err
+    # Phase 0: Block manual runs in read_only mode
+    c = cfg.load()
+    active_profile = str(c.get("security", {}).get("active_profile", "") or "")
+    if active_profile == "read_only":
+        return JSONResponse({"error": "Manual runs blocked in read_only mode"}, status_code=403)
     tid = request.path_params.get("tpl_id", "")
     items = security._read_json_retry(TEMPLATES_FILE, [])
     tpl = next((i for i in (items if isinstance(items, list) else []) if i.get("id") == tid), None)
@@ -1222,6 +1234,11 @@ async def api_tasks_run(request: Request) -> JSONResponse:
     err = _require_auth(request, mutating=True)
     if err:
         return err
+    # Phase 0: Block manual runs in read_only mode
+    c = cfg.load()
+    active_profile = str(c.get("security", {}).get("active_profile", "") or "")
+    if active_profile == "read_only":
+        return JSONResponse({"error": "Manual runs blocked in read_only mode"}, status_code=403)
     tid = request.path_params.get("task_id", "")
     items = security._read_json_retry(TASKS_FILE, [])
     task = next((i for i in (items if isinstance(items, list) else []) if i.get("id") == tid), None)
@@ -1318,6 +1335,11 @@ async def api_commands_rerun(request: Request) -> JSONResponse:
     err = _require_auth(request, mutating=True)
     if err:
         return err
+    # Phase 0: Block manual runs in read_only mode
+    c = cfg.load()
+    active_profile = str(c.get("security", {}).get("active_profile", "") or "")
+    if active_profile == "read_only":
+        return JSONResponse({"error": "Manual runs blocked in read_only mode"}, status_code=403)
     try:
         body = await request.json()
     except Exception:
