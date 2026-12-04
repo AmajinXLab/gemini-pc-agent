@@ -84,27 +84,28 @@ _CANONICAL_PROTECTED_RELATIVE = {
 }
 
 # Layer 2: Global secret pattern protection (anywhere on filesystem)
-_SECRET_PATTERNS_RELATIVE = {
-    ".env",
-    ".env.local",
-    ".env.*.local",
-    "*.pem",
-    "*.key",
-    "*.crt",
-    "*.cert",
-    "*.pfx",
-    "*.p12",
-    "id_rsa",
-    "id_ed25519",
-    "id_ecdsa",
-    "*.kdbx",
-    "*.1password",
-    "*.bitwarden",
-    "credentials",
-    "credential",
-    "secrets",
-    "secret",
-}
+# Pre-compiled regex patterns for exact matching (case-insensitive)
+_SECRET_PATTERNS_RELATIVE: tuple[re.Pattern, ...] = (
+    re.compile(r"^\.env$", re.IGNORECASE),
+    re.compile(r"^\.env\.local$", re.IGNORECASE),
+    re.compile(r"^\.env\.[^.]+\.local$", re.IGNORECASE),  # .env.*.local (e.g., .env.production.local)
+    re.compile(r"^.*\.pem$", re.IGNORECASE),
+    re.compile(r"^.*\.key$", re.IGNORECASE),
+    re.compile(r"^.*\.crt$", re.IGNORECASE),
+    re.compile(r"^.*\.cert$", re.IGNORECASE),
+    re.compile(r"^.*\.pfx$", re.IGNORECASE),
+    re.compile(r"^.*\.p12$", re.IGNORECASE),
+    re.compile(r"^id_rsa$", re.IGNORECASE),
+    re.compile(r"^id_ed25519$", re.IGNORECASE),
+    re.compile(r"^id_ecdsa$", re.IGNORECASE),
+    re.compile(r"^.*\.kdbx$", re.IGNORECASE),
+    re.compile(r"^.*\.1password$", re.IGNORECASE),
+    re.compile(r"^.*\.bitwarden$", re.IGNORECASE),
+    re.compile(r"^credentials$", re.IGNORECASE),
+    re.compile(r"^credential$", re.IGNORECASE),
+    re.compile(r"^secrets$", re.IGNORECASE),
+    re.compile(r"^secret$", re.IGNORECASE),
+)
 
 # Layer 3: Dangerous path segments that indicate escape attempts
 _DANGEROUS_PATH_SEGMENTS = {
@@ -128,75 +129,12 @@ _PATH_RESOLUTION_CACHE: dict[str, tuple[Path, bool]] = {}
 _PATH_CACHE_LOCK = threading.RLock()
 _MAX_PATH_CACHE_SIZE = 1000
 
-# Canonical catalog of the 23 built-in MCP tools (for Dashboard Tools tab & presets).
+# Back-compat exports for existing code - pulled from authoritative ToolRegistry
 TOOL_CATALOG: list[dict[str, Any]] = [
-    {"name": "run_command", "category": "Shell", "read_only": False},
-    {"name": "get_system_info", "category": "System", "read_only": True},
-    {"name": "list_processes", "category": "System", "read_only": True},
-    {"name": "kill_process", "category": "System", "read_only": False},
-    {"name": "open_application", "category": "System", "read_only": False},
-    {"name": "read_file", "category": "File", "read_only": True},
-    {"name": "write_file", "category": "File", "read_only": False},
-    {"name": "list_directory", "category": "File", "read_only": True},
-    {"name": "search_files", "category": "File", "read_only": True},
-    {"name": "delete_path", "category": "File", "read_only": False},
-    {"name": "move_path", "category": "File", "read_only": False},
-    {"name": "take_screenshot", "category": "Screen", "read_only": True},
-    {"name": "get_screen_info", "category": "Screen", "read_only": True},
-    {"name": "mouse_move", "category": "Mouse", "read_only": False},
-    {"name": "mouse_click", "category": "Mouse", "read_only": False},
-    {"name": "mouse_drag", "category": "Mouse", "read_only": False},
-    {"name": "mouse_scroll", "category": "Mouse", "read_only": False},
-    {"name": "type_text", "category": "Keyboard", "read_only": False},
-    {"name": "press_key", "category": "Keyboard", "read_only": False},
-    {"name": "clipboard", "category": "Keyboard", "read_only": False},
-    {"name": "list_windows", "category": "Window", "read_only": True},
-    {"name": "focus_window", "category": "Window", "read_only": False},
-    {"name": "close_window", "category": "Window", "read_only": False},
-    # Fase 3 productivity extensions (tools/)
-    {"name": "edit_file", "category": "File", "read_only": False},
-    {"name": "read_image", "category": "File", "read_only": True},
-    {"name": "start_job", "category": "Shell", "read_only": False},
-    {"name": "get_job_output", "category": "Shell", "read_only": True},
-    {"name": "list_jobs", "category": "Shell", "read_only": True},
-    {"name": "stop_job", "category": "Shell", "read_only": False},
-    {"name": "notify_user", "category": "Productivity", "read_only": False},
-    {"name": "memory_read", "category": "Productivity", "read_only": True},
-    {"name": "memory_write", "category": "Productivity", "read_only": False},
-    {"name": "clipboard_history", "category": "Keyboard", "read_only": True},
-    {"name": "clipboard_image", "category": "Keyboard", "read_only": True},
-    # Fase 4 intelligence & control extensions (tools/)
-    {"name": "inspect_ui", "category": "GUI / UIA", "read_only": True},
-    {"name": "click_element", "category": "GUI / UIA", "read_only": False},
-    {"name": "wait_for_window", "category": "Window", "read_only": True},
-    {"name": "sleep_seconds", "category": "Window", "read_only": True},
-    {"name": "resize_move_window", "category": "Window", "read_only": False},
-    {"name": "set_window_state", "category": "Window", "read_only": False},
-    {"name": "prevent_sleep", "category": "System", "read_only": False},
-    {"name": "get_battery_info", "category": "System", "read_only": True},
-    {"name": "set_volume", "category": "System", "read_only": False},
-    {"name": "lock_screen", "category": "System", "read_only": False},
-    # Fase 5 integration extensions (tools/)
-    {"name": "browser_open", "category": "Browser", "read_only": False},
-    {"name": "browser_click", "category": "Browser", "read_only": False},
-    {"name": "browser_type", "category": "Browser", "read_only": False},
-    {"name": "browser_read", "category": "Browser", "read_only": True},
-    {"name": "browser_screenshot", "category": "Browser", "read_only": True},
-    {"name": "browser_close", "category": "Browser", "read_only": False},
-    {"name": "git_status", "category": "Git", "read_only": True},
-    {"name": "git_diff", "category": "Git", "read_only": True},
-    {"name": "git_branch", "category": "Git", "read_only": False},
-    {"name": "git_commit", "category": "Git", "read_only": False},
-    {"name": "obsidian_list", "category": "Obsidian", "read_only": True},
-    {"name": "obsidian_search", "category": "Obsidian", "read_only": True},
-    {"name": "obsidian_read", "category": "Obsidian", "read_only": True},
-    {"name": "obsidian_write", "category": "Obsidian", "read_only": False},
-    {"name": "agent_bootstrap", "category": "Context", "read_only": True},
-    {"name": "prompt_list", "category": "Context", "read_only": True},
-    {"name": "prompt_get", "category": "Context", "read_only": True},
+    {"name": t.name, "category": t.category, "read_only": t.read_only_hint}
+    for t in tr.ToolRegistry.list_all()
 ]
-
-TOOL_META_BY_NAME: dict[str, dict[str, Any]] = {t["name"]: t for t in TOOL_CATALOG}
+TOOL_META_BY_NAME: dict[str, dict[str, Any]] = {t.name: {"read_only": t.read_only_hint} for t in tr.ToolRegistry.list_all()}
 
 _rate_lock = threading.RLock()
 _call_timestamps: deque[float] = deque()
@@ -686,21 +624,13 @@ def _check_canonical_runtime_protection(target: Path, tool_name: str) -> tuple[b
 
 def _check_global_secret_patterns(target: Path, tool_name: str) -> tuple[bool, str]:
     """Layer 2: Block access to global secret file patterns anywhere on filesystem."""
-    name_lower = target.name.lower()
-
-    # Exact matches
-    if name_lower in _SECRET_PATTERNS_RELATIVE:
-        audit_log("path_blocked", f"tool={tool_name} reason=global_secret_pattern path={target}")
-        return False, f"ERROR: Access denied — '{target.name}' matches a protected secret file pattern."
-
-    # Wildcard patterns (simple glob-style)
+    name = target.name
+    
+    # Check against pre-compiled regex patterns (case-insensitive)
     for pattern in _SECRET_PATTERNS_RELATIVE:
-        if "*" in pattern:
-            # Convert simple glob to regex
-            regex_pat = "^" + re.escape(pattern).replace(r"\*", ".*") + "$"
-            if re.match(regex_pat, name_lower):
-                audit_log("path_blocked", f"tool={tool_name} reason=global_secret_pattern path={target}")
-                return False, f"ERROR: Access denied — '{target.name}' matches a protected secret file pattern ({pattern})."
+        if pattern.search(name):
+            audit_log("path_blocked", f"tool={tool_name} reason=global_secret_pattern path={target}")
+            return False, f"ERROR: Access denied — '{target.name}' matches a protected secret file pattern."
 
     # Check parent directory for .ssh, .gnupg, .aws, etc.
     sensitive_parent_dirs = {".ssh", ".gnupg", ".aws", ".config", "credentials"}
@@ -733,20 +663,33 @@ def _check_bidirectional_containment(target: Path, tool_name: str, is_destructiv
             audit_log("path_blocked", f"tool={tool_name} reason=parent_traversal path={raw_path}")
             return False, f"ERROR: Access denied — parent directory traversal ('..') is blocked."
 
-    # Check for dangerous path segments (skip system temp directories)
+    # Check for dangerous path segments (skip system temp directories only for lexical path)
     sys_temp = Path(tempfile.gettempdir()).resolve()
     try:
         target_resolved = target.resolve()
         in_sys_temp = _is_within(target_resolved, sys_temp)
     except Exception:
         in_sys_temp = False
+        target_resolved = target
 
+    # Check dangerous segments in LEXICAL path (temp dir exception applies)
     for part in target.parts:
         if part.lower() in _DANGEROUS_PATH_SEGMENTS:
             if in_sys_temp and part.lower() in {"appdata", "localappdata", "temp", "tmp"}:
                 continue
             audit_log("path_blocked", f"tool={tool_name} reason=dangerous_segment path={target}")
             return False, f"ERROR: Access denied — path contains dangerous segment '{part}'."
+
+    # Also check dangerous segments in RESOLVED path (no temp dir exception)
+    # This prevents symlink escape from temp dir to protected locations
+    try:
+        resolved_parts = target_resolved.parts
+        for part in resolved_parts:
+            if part.lower() in _DANGEROUS_PATH_SEGMENTS:
+                audit_log("path_blocked", f"tool={tool_name} reason=resolved_dangerous_segment path={target} resolved={target_resolved}")
+                return False, f"ERROR: Access denied — resolved path contains dangerous segment '{part}'."
+    except Exception:
+        pass
 
     # For destructive operations, check if any parent contains protected paths
     if is_destructive:
