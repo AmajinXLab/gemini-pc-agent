@@ -31,6 +31,7 @@ from typing import Any
 
 import config as cfg
 import platform_os as pos
+import tool_registry as tr
 
 BASE_DIR = Path(__file__).resolve().parent
 LOGS_DIR = BASE_DIR / "logs"
@@ -173,25 +174,42 @@ def _write_json_atomic(path: Path, data: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
-# F-201: Tool policy
+# F-201: Tool policy (Phase 0: fail-closed via Authoritative Tool Registry)
 # ---------------------------------------------------------------------------
 
 
 def effective_policy(tool_name: str, config_data: dict[str, Any] | None = None) -> str:
-    """Return effective policy ('allow' | 'ask' | 'deny') for a tool."""
+    """
+    Return effective policy ('allow' | 'ask' | 'deny') for a tool.
+
+    Phase 0: Fail-closed — any tool not in the Authoritative Tool Registry
+    evaluates to 'deny'. Unknown, corrupted-policy, or undiscovered tools
+    never fall back to 'allow'.
+    """
     c = config_data if config_data is not None else cfg.load()
     sec = c.get("security", {})
     overrides = sec.get("tool_policy") or {}
 
+    # Fail-closed: tool MUST be registered in the Authoritative Registry
+    spec = tr.ToolRegistry.get(tool_name)
+    if spec is None:
+        # Unknown/unregistered tool -> deny (fail-closed)
+        return "deny"
+
+    # Explicit per-tool override takes precedence
     if tool_name in overrides and overrides[tool_name] in ("allow", "ask", "deny"):
         return str(overrides[tool_name])
 
-    default_pol = str(sec.get("default_policy", "allow")).lower()
+    default_pol = str(sec.get("default_policy", "deny")).lower()  # Phase 0: default deny
     if default_pol not in ("allow", "ask", "deny"):
-        default_pol = "allow"
+        default_pol = "deny"
 
-    meta = TOOL_META_BY_NAME.get(tool_name, {"read_only": False})
-    if sec.get("require_approval") and not meta.get("read_only", False) and default_pol == "allow":
+    # Read-only tools respect default policy but never escalate to ask/allow implicitly
+    if spec.risk_tier == tr.RiskTier.READ_ONLY:
+        return default_pol
+
+    # Mutating/destructive tools: require_approval escalates allow->ask
+    if sec.get("require_approval") and default_pol == "allow":
         return "ask"
 
     return default_pol
@@ -258,20 +276,14 @@ _ACTIVE_INPUT_TOOLS = {
     "press_key",
 }
 _UIA_TOOLS = {"inspect_ui", "click_element"}
-_ALWAYS_OK_META_TOOLS = {
-    "get_system_info",
-    "get_screen_info",
-    "get_battery_info",
-    "get_job_output",
-    "list_jobs",
-    "stop_job",
-    "notify_user",
-    "memory_read",
-    "memory_write",
-    "sleep_seconds",
-    "prevent_sleep",
-    "clipboard_history",
-}
+
+# Phase 0: Tools that bypass Access Scope are now defined by registry scope_kind == NONE
+# (read-only metadata tools that don't touch filesystem, shell, apps, GUI, or network).
+# This replaces the old _ALWAYS_OK_META_TOOLS hardcoded bypass.
+def _tool_bypasses_access_scope(tool_name: str) -> bool:
+    """Check if a tool's scope_kind is NONE (no Access Scope enforcement needed)."""
+    spec = tr.ToolRegistry.get(tool_name)
+    return spec is not None and spec.scope_kind == tr.ScopeKind.NONE
 
 _DRIVE_PATH_RE = re.compile(r"""(?<![A-Za-z0-9_])[A-Za-z]:(?:\\|/(?!/))[^\s"'`|;&<>]*""")
 
@@ -377,7 +389,7 @@ def check_access_scope(tool_name: str, arguments: dict[str, Any]) -> tuple[bool,
         audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=no_allowed_apps")
         return False, f"ERROR: Access scope is '{mode}' but no allowed_apps are configured in Dashboard.", args
 
-    if tool_name in _ALWAYS_OK_META_TOOLS:
+    if _tool_bypasses_access_scope(tool_name):
         return True, "", args
 
     # --- Project scope rules ---
