@@ -22,6 +22,7 @@ import re
 import secrets
 import shutil
 import struct
+import tempfile
 import threading
 import time
 from collections import deque
@@ -50,6 +51,82 @@ HARD_PROTECTED_FILENAMES = {
     "admin-token.txt",
     "admin-totp.txt",
 }
+
+# Phase 0 Package 2: Three-layer protected paths
+# Layer 1: Canonical application runtime directory protection (anchored to BASE_DIR)
+# These are the canonical config/state files that must never be mutated via ordinary file tools.
+# Raw reads of sensitive configs are also blocked via MCP; use redacted APIs instead.
+_CANONICAL_PROTECTED_RELATIVE = {
+    "config.json",
+    "config.example.json",
+    "tasks.json",
+    "profiles.json",
+    "prompts.json",
+    "templates.json",
+    "secret-token.txt",
+    "admin-token.txt",
+    "admin-totp.txt",
+    "AGENT_RULES.md",
+    "GEMINI.md",
+    "public-url.txt",
+    "approvals/pending.json",
+    "approvals/pending.json.tmp",
+    "undo/index.json",
+    "logs/actions.log",
+    "logs/watchdog.log",
+    "logs/server.out.log",
+    "logs/server.err.log",
+    "logs/admin.out.log",
+    "logs/admin.err.log",
+    "logs/tunnel.log",
+    "logs/tunnel.err.log",
+    "logs/jobs.json",
+}
+
+# Layer 2: Global secret pattern protection (anywhere on filesystem)
+_SECRET_PATTERNS_RELATIVE = {
+    ".env",
+    ".env.local",
+    ".env.*.local",
+    "*.pem",
+    "*.key",
+    "*.crt",
+    "*.cert",
+    "*.pfx",
+    "*.p12",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "*.kdbx",
+    "*.1password",
+    "*.bitwarden",
+    "credentials",
+    "credential",
+    "secrets",
+    "secret",
+}
+
+# Layer 3: Dangerous path segments that indicate escape attempts
+_DANGEROUS_PATH_SEGMENTS = {
+    "..",
+    "$recycle.bin",
+    "recycler",
+    "system volume information",
+    "appdata",
+    "localappdata",
+    "programdata",
+    "windows",
+    "system32",
+    "syswow64",
+    "boot",
+    "efi",
+    "recovery",
+}
+
+# Junction/symlink/ADS detection cache
+_PATH_RESOLUTION_CACHE: dict[str, tuple[Path, bool]] = {}
+_PATH_CACHE_LOCK = threading.RLock()
+_MAX_PATH_CACHE_SIZE = 1000
 
 # Canonical catalog of the 23 built-in MCP tools (for Dashboard Tools tab & presets).
 TOOL_CATALOG: list[dict[str, Any]] = [
@@ -532,23 +609,252 @@ def _is_within(target: Path, parent: Path) -> bool:
     return t_str.startswith(p_str)
 
 
-def check_path_access(raw_path: str, *, tool_name: str = "file") -> tuple[bool, str]:
-    """Validate path against hard-protected files, denylist, and allowlist."""
+def _resolve_final_path(raw: str | Path) -> tuple[Path, bool]:
+    """
+    Resolve path to its final target, detecting symlinks, junctions, and NTFS reparse points.
+    Returns (resolved_path, is_suspicious) where is_suspicious indicates the path
+    traverses a reparse point or symlink that could be an escape attempt.
+    """
+    target = _norm_path(raw)
+    with _PATH_CACHE_LOCK:
+        cached = _PATH_RESOLUTION_CACHE.get(str(target))
+        if cached:
+            return cached
+
+    # On Windows, resolve() follows symlinks and junctions.
+    # We also check for NTFS alternate data streams (ADS) like "file.txt:stream"
+    try:
+        resolved = target.resolve(strict=False)
+    except (OSError, RuntimeError):
+        resolved = target
+
+    # Check if resolution changed the path (symlink/junction traversed)
+    is_suspicious = False
+    try:
+        if os.path.normcase(str(resolved)) != os.path.normcase(str(target)):
+            is_suspicious = True
+    except Exception:
+        pass
+
+    # Check for ADS (alternate data streams) - only on Windows
+    if pos.IS_WINDOWS and ":" in target.name:
+        # filename:stream indicates ADS access attempt
+        is_suspicious = True
+
+    with _PATH_CACHE_LOCK:
+        _PATH_RESOLUTION_CACHE[str(target)] = (resolved, is_suspicious)
+        if len(_PATH_RESOLUTION_CACHE) > _MAX_PATH_CACHE_SIZE:
+            # Simple LRU: remove oldest half
+            items = list(_PATH_RESOLUTION_CACHE.items())
+            _PATH_RESOLUTION_CACHE.clear()
+            for k, v in items[len(items)//2:]:
+                _PATH_RESOLUTION_CACHE[k] = v
+
+    return resolved, is_suspicious
+
+
+def _check_canonical_runtime_protection(target: Path, tool_name: str) -> tuple[bool, str]:
+    """Layer 1: Block access to canonical application runtime config/state files."""
+    try:
+        rel = target.relative_to(BASE_DIR)
+    except ValueError:
+        return True, ""  # Outside BASE_DIR, not our concern
+
+    rel_str = str(rel).replace("\\", "/")
+    rel_lower = rel_str.lower()
+
+    # Check exact filename matches
+    if target.name.lower() in _CANONICAL_PROTECTED_RELATIVE:
+        audit_log("path_blocked", f"tool={tool_name} reason=canonical_runtime path={target}")
+        return False, f"ERROR: Access denied — '{target.name}' is a protected application runtime file."
+
+    # Check if path is within protected directories (approvals/, undo/, logs/)
+    protected_dirs = {"approvals", "undo", "logs"}
+    for part in rel.parts:
+        if part.lower() in protected_dirs:
+            audit_log("path_blocked", f"tool={tool_name} reason=canonical_runtime_dir path={target}")
+            return False, f"ERROR: Access denied — '{part}' is a protected application runtime directory."
+
+    return True, ""
+
+
+def _check_global_secret_patterns(target: Path, tool_name: str) -> tuple[bool, str]:
+    """Layer 2: Block access to global secret file patterns anywhere on filesystem."""
+    name_lower = target.name.lower()
+
+    # Exact matches
+    if name_lower in _SECRET_PATTERNS_RELATIVE:
+        audit_log("path_blocked", f"tool={tool_name} reason=global_secret_pattern path={target}")
+        return False, f"ERROR: Access denied — '{target.name}' matches a protected secret file pattern."
+
+    # Wildcard patterns (simple glob-style)
+    for pattern in _SECRET_PATTERNS_RELATIVE:
+        if "*" in pattern:
+            # Convert simple glob to regex
+            regex_pat = "^" + re.escape(pattern).replace(r"\*", ".*") + "$"
+            if re.match(regex_pat, name_lower):
+                audit_log("path_blocked", f"tool={tool_name} reason=global_secret_pattern path={target}")
+                return False, f"ERROR: Access denied — '{target.name}' matches a protected secret file pattern ({pattern})."
+
+    # Check parent directory for .ssh, .gnupg, .aws, etc.
+    sensitive_parent_dirs = {".ssh", ".gnupg", ".aws", ".config", "credentials"}
+    for part in target.parts:
+        if part.lower() in sensitive_parent_dirs:
+            audit_log("path_blocked", f"tool={tool_name} reason=sensitive_parent_dir path={target}")
+            return False, f"ERROR: Access denied — path is within a sensitive directory ('{part}')."
+
+    return True, ""
+
+
+def _check_bidirectional_containment(target: Path, tool_name: str, is_destructive: bool = False, raw_path: str = "") -> tuple[bool, str]:
+    """
+    Layer 3: Bidirectional containment checks.
+    - Blocks symlink/junction/ADS escapes
+    - Blocks parent directory traversal (..) in raw path
+    - For destructive operations (delete/move), blocks recursive operations on parent
+      directories that contain protected paths
+    """
+    # Check for suspicious path resolution (symlink/junction/ADS)
+    resolved, is_suspicious = _resolve_final_path(target)
+    if is_suspicious:
+        audit_log("path_blocked", f"tool={tool_name} reason=escape_attempt path={target} resolved={resolved}")
+        return False, f"ERROR: Access denied — path resolution traverses a symlink, junction, or alternate data stream."
+
+    # Check for parent directory traversal in raw path (before Path normalization)
+    if raw_path:
+        # Check for .. traversal patterns
+        if re.search(r"(^|[\\/])(\.\.)([\\/]|$)", raw_path):
+            audit_log("path_blocked", f"tool={tool_name} reason=parent_traversal path={raw_path}")
+            return False, f"ERROR: Access denied — parent directory traversal ('..') is blocked."
+
+    # Check for dangerous path segments (skip system temp directories)
+    sys_temp = Path(tempfile.gettempdir()).resolve()
+    try:
+        target_resolved = target.resolve()
+        in_sys_temp = _is_within(target_resolved, sys_temp)
+    except Exception:
+        in_sys_temp = False
+
+    for part in target.parts:
+        if part.lower() in _DANGEROUS_PATH_SEGMENTS:
+            if in_sys_temp and part.lower() in {"appdata", "localappdata", "temp", "tmp"}:
+                continue
+            audit_log("path_blocked", f"tool={tool_name} reason=dangerous_segment path={target}")
+            return False, f"ERROR: Access denied — path contains dangerous segment '{part}'."
+
+    # For destructive operations, check if any parent contains protected paths
+    if is_destructive:
+        c = cfg.load()
+        sec_cfg = c.get("security", {})
+        for prot in _CANONICAL_PROTECTED_RELATIVE:
+            prot_path = BASE_DIR / prot
+            try:
+                # Only block if the protected path actually exists
+                if prot_path.exists() and (_is_within(prot_path, target) or prot_path == target):
+                    audit_log("path_blocked", f"tool={tool_name} reason=parent_contains_protected path={target} protected={prot_path}")
+                    return False, f"ERROR: Recursive operation on '{target}' would affect protected application file '{prot}'."
+            except Exception:
+                pass
+        for entry in sec_cfg.get("path_denylist") or []:
+            entry_s = str(entry).strip()
+            if not entry_s:
+                continue
+            ep = Path(entry_s)
+            if ep.is_absolute():
+                try:
+                    if ep.exists() and (_is_within(ep, target) or ep == target):
+                        audit_log("path_blocked", f"tool={tool_name} reason=parent_contains_denylist path={target} denylist={ep}")
+                        return False, f"ERROR: Recursive operation on '{target}' would affect denylisted path '{ep}'."
+                except Exception:
+                    pass
+
+    return True, ""
+
+
+def _check_memory_vault_confinement(target: Path, tool_name: str, config_data: dict[str, Any] | None = None) -> tuple[bool, str]:
+    """
+    Confinement guards for configured memory paths and approved vault locations.
+    - Memory paths must be within allowed_projects (or explicit safe Markdown locations)
+    - Approved vault location cannot overlap with application runtime directory (BASE_DIR)
+    """
+    c = config_data if config_data is not None else cfg.load()
+    features = c.get("features", {})
+
+    # Check memory path confinement
+    memory_dir = features.get("memory_file")
+    if memory_dir:
+        mem_path = Path(memory_dir).expanduser().resolve(strict=False)
+        try:
+            if _is_within(target, mem_path) or target == mem_path:
+                # Memory file access - verify it's a Markdown file in allowed location
+                if tool_name in ("memory_read", "memory_write"):
+                    if not target.suffix.lower() in (".md", ".markdown", ".txt"):
+                        audit_log("path_blocked", f"tool={tool_name} reason=memory_not_markdown path={target}")
+                        return False, f"ERROR: Memory files must be Markdown (.md/.markdown/.txt)."
+                # Also check that memory dir doesn't overlap with BASE_DIR
+                if _is_within(mem_path, BASE_DIR) or _is_within(BASE_DIR, mem_path):
+                    audit_log("path_blocked", f"tool={tool_name} reason=memory_overlaps_runtime path={target}")
+                    return False, f"ERROR: Configured memory path overlaps with application runtime directory."
+        except Exception:
+            pass
+
+    # Check vault location confinement
+    vault_dir = features.get("obsidian_vault_dir")
+    if vault_dir:
+        vault_path = Path(vault_dir).expanduser().resolve(strict=False)
+        # Vault must not overlap with BASE_DIR
+        if _is_within(vault_path, BASE_DIR) or _is_within(BASE_DIR, vault_path):
+            audit_log("path_blocked", f"tool={tool_name} reason=vault_overlaps_runtime path={target}")
+            return False, f"ERROR: Approved Obsidian vault location overlaps with application runtime directory."
+
+    return True, ""
+
+
+def check_path_access(raw_path: str, *, tool_name: str = "file", config_data: dict[str, Any] | None = None) -> tuple[bool, str]:
+    """
+    Validate path against three-layer protection + memory/vault confinement.
+
+    Layer 1: Canonical runtime protection (BASE_DIR anchored config/state files)
+    Layer 2: Global secret patterns (.env, private keys, certificates, etc.)
+    Layer 3: Bidirectional containment (symlink/junction/ADS escapes, recursive parent checks)
+    Confinement: Memory path & approved vault location overlap validation
+
+    Returns (allowed, error_message).
+    """
     if not raw_path or not str(raw_path).strip():
         return False, "ERROR: empty path is not allowed."
 
     target = _norm_path(raw_path)
-    parts_lower = [part.lower() for part in target.parts]
 
-    # 1. Hard-protected secret files are NEVER accessible via file tools.
-    if target.name.lower() in HARD_PROTECTED_FILENAMES:
-        audit_log("path_blocked", f"tool={tool_name} reason=hard_protected path={target}")
-        return False, f"ERROR: Access denied — '{target.name}' is a protected secret file."
+    # Determine if this is a destructive operation (for Layer 3 bidirectional checks)
+    destructive_tools = {"delete_path", "move_path"}
+    is_destructive = tool_name in destructive_tools
 
-    c = cfg.load()
+    # Layer 1: Canonical application runtime protection
+    ok, msg = _check_canonical_runtime_protection(target, tool_name)
+    if not ok:
+        return False, msg
+
+    # Layer 2: Global secret pattern protection
+    ok, msg = _check_global_secret_patterns(target, tool_name)
+    if not ok:
+        return False, msg
+
+    # Layer 3: Bidirectional containment (symlink/junction/ADS + parent containment + raw path traversal)
+    ok, msg = _check_bidirectional_containment(target, tool_name, is_destructive, raw_path)
+    if not ok:
+        return False, msg
+
+    # Confinement: Memory path & approved vault location overlap validation
+    ok, msg = _check_memory_vault_confinement(target, tool_name, config_data)
+    if not ok:
+        return False, msg
+
+    # Existing denylist/allowlist checks (config-driven)
+    c = config_data if config_data is not None else cfg.load()
     sec = c.get("security", {})
 
-    # 2. Denylist check (absolute prefixes OR path segment / filename matches).
+    # Denylist check (absolute prefixes OR path segment / filename matches)
     for entry in sec.get("path_denylist") or []:
         entry_s = str(entry).strip()
         if not entry_s:
@@ -559,12 +865,13 @@ def check_path_access(raw_path: str, *, tool_name: str = "file") -> tuple[bool, 
                 audit_log("path_blocked", f"tool={tool_name} reason=denylist({entry_s}) path={target}")
                 return False, f"ERROR: Access denied — path is blocked by denylist ({entry_s}): {target}"
         else:
+            parts_lower = [part.lower() for part in target.parts]
             needle = entry_s.lower().strip("\\/")
             if needle in parts_lower or target.name.lower() == needle:
                 audit_log("path_blocked", f"tool={tool_name} reason=denylist({entry_s}) path={target}")
                 return False, f"ERROR: Access denied — path matches protected segment '{entry_s}': {target}"
 
-    # 3. Allowlist check (enforced whenever non-empty).
+    # Allowlist check (enforced whenever non-empty)
     allowlist = [str(x).strip() for x in (sec.get("path_allowlist") or []) if str(x).strip()]
     if allowlist:
         allowed = any(_is_within(target, _norm_path(root)) for root in allowlist)

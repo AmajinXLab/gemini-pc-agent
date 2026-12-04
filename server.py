@@ -140,21 +140,23 @@ class PolicyFastMCP(FastMCP):
         arguments = args
 
         # 3. Path allowlist / denylist + hard-protected secrets (F-202, F-209)
+        # Phase 0: Pass config_data to avoid multiple loads
+        _cfg = cfg.load()
         if name in ("read_file", "write_file", "edit_file", "read_image", "list_directory", "delete_path"):
-            ok_p, reason_p = security.check_path_access(str(args.get("path", "")), tool_name=name)
+            ok_p, reason_p = security.check_path_access(str(args.get("path", "")), tool_name=name, config_data=_cfg)
             if not ok_p:
                 raise ToolError(reason_p)
         elif name == "search_files":
-            ok_p, reason_p = security.check_path_access(str(args.get("root", ".")), tool_name=name)
+            ok_p, reason_p = security.check_path_access(str(args.get("root", ".")), tool_name=name, config_data=_cfg)
             if not ok_p:
                 raise ToolError(reason_p)
         elif name == "move_path":
             for field in ("source", "destination"):
-                ok_p, reason_p = security.check_path_access(str(args.get(field, "")), tool_name=name)
+                ok_p, reason_p = security.check_path_access(str(args.get(field, "")), tool_name=name, config_data=_cfg)
                 if not ok_p:
                     raise ToolError(reason_p)
         elif name in ("git_status", "git_diff", "git_branch", "git_commit"):
-            ok_p, reason_p = security.check_path_access(str(args.get("repo_path", ".")), tool_name=name)
+            ok_p, reason_p = security.check_path_access(str(args.get("repo_path", ".")), tool_name=name, config_data=_cfg)
             if not ok_p:
                 raise ToolError(reason_p)
 
