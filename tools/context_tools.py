@@ -12,6 +12,7 @@ import hashlib
 import json
 import platform
 import socket
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,143 @@ RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=Tr
 _MAX_BOOTSTRAP_MEMORY_SUMMARY_CHARS = 2000
 _MAX_BOOTSTRAP_FULL_MEMORY_CHARS = 16000
 _MAX_PROMPT_DESCRIPTION_CHARS = 120
+_MEMORY_TRUNCATION_MARKER = "\n\n... [middle truncated — call memory_read for full text] ...\n\n"
+
+
+def _normalize_newlines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _is_grapheme_extender(ch: str) -> bool:
+    cp = ord(ch)
+    if ch == "\u200d":  # Zero Width Joiner
+        return True
+    if 0xFE00 <= cp <= 0xFE0F or 0xE0100 <= cp <= 0xE01EF:  # Variation selectors
+        return True
+    if 0x1F3FB <= cp <= 0x1F3FF:  # Emoji Fitzpatrick skin tone modifiers
+        return True
+    if 0xE0020 <= cp <= 0xE007F:  # Emoji tag sequence characters
+        return True
+    return unicodedata.category(ch) in ("Mn", "Mc", "Me")
+
+
+def _is_regional_indicator(ch: str) -> bool:
+    cp = ord(ch)
+    return 0x1F1E6 <= cp <= 0x1F1FF
+
+
+def _count_preceding_ri(text: str, idx: int) -> int:
+    count = 0
+    pos_idx = idx - 1
+    while pos_idx >= 0 and _is_regional_indicator(text[pos_idx]):
+        count += 1
+        pos_idx -= 1
+    return count
+
+
+def _safe_prefix_end(text: str, end: int) -> int:
+    """Return largest index <= `end` that does not split a Unicode grapheme cluster."""
+    if end <= 0:
+        return 0
+    if end >= len(text):
+        return len(text)
+    k = end
+    while k > 0:
+        if k < len(text) and _is_grapheme_extender(text[k]):
+            k -= 1
+            continue
+        if text[k - 1] == "\u200d":
+            k -= 1
+            continue
+        if k < len(text) and _is_regional_indicator(text[k]) and (_count_preceding_ri(text, k) % 2 == 1):
+            k -= 1
+            continue
+        break
+    return k
+
+
+def _safe_suffix_start(text: str, start: int) -> int:
+    """Return smallest index >= `start` that does not start mid-grapheme cluster."""
+    n = len(text)
+    if start <= 0:
+        return 0
+    if start >= n:
+        return n
+    k = start
+    while k < n:
+        if _is_grapheme_extender(text[k]):
+            k += 1
+            continue
+        if k > 0 and text[k - 1] == "\u200d":
+            k += 1
+            continue
+        if _is_regional_indicator(text[k]) and (_count_preceding_ri(text, k) % 2 == 1):
+            k += 1
+            continue
+        break
+    return k
+
+
+def _slice_head_clean(text: str, max_len: int) -> str:
+    if max_len <= 0:
+        return ""
+    norm = _normalize_newlines(text)
+    if len(norm) <= max_len:
+        return norm.rstrip()
+    raw = norm[:max_len]
+    if norm[max_len] == "\n" or raw.endswith("\n"):
+        return raw.rstrip()
+    min_keep = int(max_len * 0.55)
+    para_idx = raw.rfind("\n\n")
+    if para_idx >= min_keep:
+        return raw[:para_idx].rstrip()
+    line_idx = raw.rfind("\n")
+    if line_idx >= min_keep:
+        return raw[:line_idx].rstrip()
+    safe_end = _safe_prefix_end(norm, max_len)
+    return norm[:safe_end].rstrip()
+
+
+def _slice_tail_clean(text: str, max_len: int) -> str:
+    if max_len <= 0:
+        return ""
+    norm = _normalize_newlines(text)
+    if len(norm) <= max_len:
+        return norm.lstrip()
+    start = len(norm) - max_len
+    raw = norm[start:]
+    if norm[start - 1] == "\n" or raw.startswith("\n"):
+        return raw.lstrip()
+    max_drop = int(max_len * 0.45)
+    para_idx = raw.find("\n\n")
+    if 0 <= para_idx <= max_drop:
+        return raw[para_idx + 2 :].lstrip()
+    line_idx = raw.find("\n")
+    if 0 <= line_idx <= max_drop:
+        return raw[line_idx + 1 :].lstrip()
+    safe_start = _safe_suffix_start(norm, start)
+    return norm[safe_start:].lstrip()
+
+
+def _summarize_memory(text: str, budget: int) -> tuple[str, bool]:
+    """Return `(summary, truncated)` using clean head (60%) + tail (40%) slicing within `budget`."""
+    norm = _normalize_newlines(text)
+    if budget <= 0:
+        return "", bool(norm)
+    if len(norm) <= budget:
+        return norm, False
+    avail = budget - len(_MEMORY_TRUNCATION_MARKER)
+    if avail <= 20:
+        safe_end = _safe_prefix_end(norm, budget)
+        return norm[:safe_end], True
+    head_budget = int(avail * 0.6)
+    tail_budget = avail - head_budget
+    head = _slice_head_clean(norm, head_budget)
+    tail = _slice_tail_clean(norm, tail_budget)
+    summary = f"{head}{_MEMORY_TRUNCATION_MARKER}{tail}"
+    if len(summary) > budget:
+        summary = summary[: _safe_prefix_end(summary, budget)]
+    return summary, True
 
 
 def _iso_mtime(path: Path) -> str | None:
@@ -215,8 +353,7 @@ def register(mcp) -> None:
         raw_mem = mem_path.read_text(encoding="utf-8", errors="replace") if mem_exists else ""
         mem_scrubbed = _scrub_secrets(raw_mem)
         mem_budget = _MAX_BOOTSTRAP_FULL_MEMORY_CHARS if include_full_memory else _MAX_BOOTSTRAP_MEMORY_SUMMARY_CHARS
-        mem_truncated = len(mem_scrubbed) > mem_budget
-        mem_summary = mem_scrubbed[:mem_budget].rstrip() + ("\n... [truncated — call memory_read for full text]" if mem_truncated else "")
+        mem_summary, mem_truncated = _summarize_memory(mem_scrubbed, mem_budget)
         if not mem_exists:
             mem_status = "missing"
         elif not mem_scrubbed.strip():
