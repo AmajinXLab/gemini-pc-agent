@@ -1673,7 +1673,7 @@
       if (r.ok) {
         $("agentRulesText").value = d.content || "";
         if ($("agentPersonaBadge")) $("agentPersonaBadge").textContent = d.persona || persona;
-        showToast(`Persona '${d.persona || persona}' applied to AGENT_RULES.md. Restart MCP Server to apply live instructions.`);
+        showToast(`Persona '${d.persona || persona}' applied to AGENT_RULES.md (ready for next agent_bootstrap call).`);
       } else {
         showToast(`Failed: ${d.error || r.status}`);
       }
@@ -1690,7 +1690,7 @@
       const d = await r.json().catch(() => ({}));
       if (r.ok) {
         if ($("agentPersonaBadge")) $("agentPersonaBadge").textContent = d.persona || persona;
-        showToast("AGENT_RULES.md saved. Restart MCP Server to apply live instructions.");
+        showToast("AGENT_RULES.md saved (ready for next agent_bootstrap call).");
       } else {
         showToast(`Failed: ${d.error || r.status}`);
       }

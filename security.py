@@ -113,6 +113,9 @@ TOOL_CATALOG: list[dict[str, Any]] = [
     {"name": "obsidian_search", "category": "Obsidian", "read_only": True},
     {"name": "obsidian_read", "category": "Obsidian", "read_only": True},
     {"name": "obsidian_write", "category": "Obsidian", "read_only": False},
+    {"name": "agent_bootstrap", "category": "Context", "read_only": True},
+    {"name": "prompt_list", "category": "Context", "read_only": True},
+    {"name": "prompt_get", "category": "Context", "read_only": True},
 ]
 
 TOOL_META_BY_NAME: dict[str, dict[str, Any]] = {t["name"]: t for t in TOOL_CATALOG}
@@ -591,27 +594,55 @@ def check_command(command: str) -> tuple[bool, str]:
     return True, ""
 
 
-def sanitize_output(text: str) -> str:
-    """Redact MCP/admin/TOTP secrets if they ever appear in command output."""
-    if not text:
-        return text
-    secrets_to_mask: list[str] = []
+SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----)?"),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z\-_]{30,}\b"),
+    re.compile(r"\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})\b"),
+)
+
+
+def _active_agent_secrets() -> list[tuple[str, str]]:
+    secrets_list: list[tuple[str, str]] = []
     env_tok = os.environ.get("GEMINI_AGENT_TOKEN", "").strip()
     if env_tok:
-        secrets_to_mask.append(env_tok)
+        secrets_list.append(("GEMINI_AGENT_TOKEN", env_tok))
     for fname in HARD_PROTECTED_FILENAMES:
         fp = BASE_DIR / fname
         if fp.exists():
             try:
                 val = fp.read_text(encoding="utf-8-sig").strip()
                 if len(val) >= 8:
-                    secrets_to_mask.append(val)
+                    secrets_list.append((fname, val))
             except OSError:
                 pass
+    return secrets_list
+
+
+def detect_secret_reason(text: str) -> str | None:
+    """Return a non-sensitive description if `text` contains active tokens or credential patterns."""
+    if not text:
+        return None
+    for label, sec_val in _active_agent_secrets():
+        if sec_val in text:
+            return f"active secret from '{label}'"
+    for pat in SECRET_PATTERNS:
+        if pat.search(text):
+            return "credential or API token pattern"
+    return None
+
+
+def sanitize_output(text: str) -> str:
+    """Redact MCP/admin/TOTP secrets and common API/key patterns from text output."""
+    if not text:
+        return text
     cleaned = text
-    for sec_val in secrets_to_mask:
+    for _, sec_val in _active_agent_secrets():
         if sec_val in cleaned:
             cleaned = cleaned.replace(sec_val, "[REDACTED]")
+    for pat in SECRET_PATTERNS:
+        cleaned = pat.sub("[REDACTED]", cleaned)
     return cleaned
 
 

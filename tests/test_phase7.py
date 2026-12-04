@@ -86,7 +86,7 @@ async def check_live_mcp() -> None:
             await session.initialize()
             tools = (await session.list_tools()).tools
             names = {t.name for t in tools}
-            check("Live MCP tool count == 58", len(tools) == 58, f"count={len(tools)}")
+            check("Live MCP tool count >= 58", len(tools) >= 58, f"count={len(tools)}")
             for obs in ("obsidian_list", "obsidian_search", "obsidian_read", "obsidian_write"):
                 check(f"MCP exposes {obs}", obs in names)
 

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import tempfile
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -25,6 +27,21 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 RW = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
+
+
+def _atomic_write_utf8(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.remove(tmp_name)
+            except OSError:
+                pass
 
 
 def _memory_path() -> Path:
@@ -147,19 +164,24 @@ def register(mcp) -> None:
         mp = _memory_path()
         if not mp.exists():
             return "(memory.md is empty — use memory_write to save preferences or project notes)"
-        return mp.read_text(encoding="utf-8", errors="replace")
+        return security.sanitize_output(mp.read_text(encoding="utf-8", errors="replace"))
 
     @mcp.tool(annotations=RW, structured_output=False)
     def memory_write(content: str, append: bool = True) -> str:
         """Save or append persistent notes into `memory.md` so future Gemini sessions remember context."""
+        reason = security.detect_secret_reason(content)
+        if reason:
+            security.audit_log("memory_write_blocked", f"reason={reason}")
+            return f"ERROR: Refused to save {reason} into memory.md."
         mp = _memory_path()
+        security.snapshot_for_undo("write_file", str(mp))
         security.audit_log("memory_write", f"append={append} chars={len(content)}")
         if append and mp.exists():
             existing = mp.read_text(encoding="utf-8", errors="replace")
             sep = "\n\n" if existing and not existing.endswith("\n\n") else ""
-            mp.write_text(existing + sep + content, encoding="utf-8")
+            _atomic_write_utf8(mp, existing + sep + content)
         else:
-            mp.write_text(content, encoding="utf-8")
+            _atomic_write_utf8(mp, content)
         return f"OK: {'appended to' if append else 'wrote'} {mp.name} ({len(content)} chars)"
 
     @mcp.tool(annotations=RO, structured_output=False)

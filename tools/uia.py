@@ -140,9 +140,10 @@ def _query_ui_elements(window_title: str = "", max_elements: int = 80) -> dict[s
 def register(mcp) -> None:
     @mcp.tool(annotations=RO, structured_output=False)
     def inspect_ui(window_title: str = "", max_elements: int = 80) -> str:
-        """Inspect interactive UI controls (buttons, inputs, tabs, menus) of a Windows app via UI Automation.
+        """Inspect interactive UI controls (buttons, inputs, tabs, menus) via Windows UI Automation.
 
-        Much more reliable than guessing pixel coordinates from screenshots.
+        Supported platforms: Windows desktop only (.NET UIAutomationClient; unavailable on Linux or headless sessions).
+        Much more reliable than guessing pixel coordinates from screenshots on Windows.
 
         Args:
             window_title: Partial title of window to inspect (empty = currently focused window).
@@ -170,7 +171,9 @@ def register(mcp) -> None:
         control_type: str = "",
         double: bool = False,
     ) -> str:
-        """Find a Windows UI element by its accessible name (or AutomationId) and click its center.
+        """Find a Windows UI element by accessible name (or AutomationId) and click its center.
+
+        Supported platforms: Windows desktop only (.NET UIAutomationClient; unavailable on Linux or headless sessions).
 
         Args:
             name: Substring matching the element's Name or AutomationId (case-insensitive).

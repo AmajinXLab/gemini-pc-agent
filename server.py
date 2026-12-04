@@ -54,6 +54,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from tools import browser as _tools_browser
+from tools import context_tools as _tools_context
 from tools import files_ext as _tools_files_ext
 from tools import git_tools as _tools_git
 from tools import jobs as _tools_jobs
@@ -957,7 +958,7 @@ def press_key(key: str) -> str:
     structured_output=False,
 )
 def clipboard(action: Literal["get", "set"], text: str = "") -> str:
-    """Read or write the Windows clipboard.
+    """Read or write the desktop clipboard (Windows clipboard; Linux X11 xclip/xsel or Wayland wl-clipboard; unavailable on headless).
 
     Args:
         action: "get" to read, "set" to write.
@@ -1041,6 +1042,7 @@ _tools_power_sys.register(mcp)
 _tools_browser.register(mcp)
 _tools_git.register(mcp)
 _tools_obsidian.register(mcp)
+_tools_context.register(mcp)
 
 
 # --------------------------------------------------------------------------
@@ -1050,7 +1052,7 @@ _tools_obsidian.register(mcp)
 
 @mcp.resource("pc://system/summary")
 def resource_system_summary() -> str:
-    """Live snapshot of Windows OS, CPU, RAM, and disk usage."""
+    """Live snapshot of host OS (Windows/Linux), CPU, RAM, and disk usage."""
     return get_system_info()
 
 
@@ -1095,7 +1097,7 @@ def agent_bootstrap(task: str = "") -> str:
 def daily_health_check() -> str:
     """Prompt template to inspect PC health, disk space, battery, and recent agent logs."""
     return (
-        "Check this Windows PC's health: call get_system_info, get_battery_info, "
+        "Check this PC's health: call get_system_info, get_battery_info, "
         "and read pc://logs/recent. Summarize CPU/RAM/disk headroom, battery status, "
         "and flag any errors or unusual activity."
     )
