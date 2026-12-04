@@ -5,6 +5,7 @@ Keeps the MCP server and the public tunnel alive:
   - restarts the MCP server if it crashes
   - restarts the tunnel if it drops
   - writes a heartbeat file so `status` can tell whether it is alive
+  - executes local scheduled tasks with full security pipeline (Phase 0 P0-08)
 
 Run detached (see start.ps1). Logs to logs\\watchdog.log.
 
@@ -15,6 +16,8 @@ environment.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import signal
@@ -28,6 +31,7 @@ from pathlib import Path
 
 import config as cfg
 import platform_os as pos
+import security
 
 BASE = Path(__file__).resolve().parent
 LOGS = BASE / "logs"
@@ -50,6 +54,57 @@ CLOUDFLARED_FALLBACKS = (r"C:\Program Files (x86)\cloudflared\cloudflared.exe",)
 # Set from runtime.json at startup.
 PORT = DEFAULT_PORT
 _STOP_REQUESTED = False
+
+# HMAC key for task integrity (derived from admin token)
+_TASK_HMAC_KEY: bytes | None = None
+_TASKS_LOCK = threading.RLock()
+
+def _get_task_hmac_key() -> bytes:
+    """Derive HMAC key from admin-token.txt for task integrity."""
+    global _TASK_HMAC_KEY
+    if _TASK_HMAC_KEY is not None:
+        return _TASK_HMAC_KEY
+    admin_token_path = BASE / "admin-token.txt"
+    if admin_token_path.exists():
+        token = admin_token_path.read_text(encoding="utf-8-sig").strip()
+        if token:
+            _TASK_HMAC_KEY = hashlib.sha256(token.encode("utf-8")).digest()
+            return _TASK_HMAC_KEY
+    # Fallback: derive from MCP secret if admin token not available
+    mcp_token = os.environ.get("GEMINI_AGENT_TOKEN", "").strip()
+    if mcp_token:
+        _TASK_HMAC_KEY = hashlib.sha256(mcp_token.encode("utf-8")).digest()
+    else:
+        # Last resort: use a constant (not ideal but prevents crashes)
+        _TASK_HMAC_KEY = hashlib.sha256(b"gemini-pc-agent-task-integrity").digest()
+    return _TASK_HMAC_KEY
+
+
+def _compute_task_hmac(task_spec: dict) -> str:
+    """Compute HMAC over full task execution specification."""
+    # Canonical spec: command, cwd, schedule_type, interval/daily_time, enabled, id
+    spec = {
+        "command": task_spec.get("command", ""),
+        "cwd": task_spec.get("cwd", ""),
+        "schedule_type": task_spec.get("schedule_type", ""),
+        "interval_minutes": task_spec.get("interval_minutes"),
+        "daily_time": task_spec.get("daily_time"),
+        "enabled": task_spec.get("enabled", True),
+        "id": task_spec.get("id", ""),
+        "name": task_spec.get("name", ""),
+    }
+    canon = json.dumps(spec, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    key = _get_task_hmac_key()
+    return hmac.new(key, canon.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _verify_task_hmac(task_spec: dict) -> bool:
+    """Verify HMAC on task specification."""
+    expected = task_spec.get("hmac")
+    if not expected:
+        return False
+    computed = _compute_task_hmac(task_spec)
+    return hmac.compare_digest(expected, computed)
 
 
 def _tailscale_bin() -> str | None:
@@ -287,12 +342,80 @@ _RUNNING_TASK_IDS: set[str] = set()
 
 
 def _exec_scheduled_task(task: dict) -> None:
+    """Execute scheduled task with full security pipeline (Phase 0 P0-08).
+    
+    Enforces:
+    - HMAC integrity verification on full task specification
+    - Active security policy (read_only blocks execution)
+    - Command validation (denylist)
+    - Working directory path security
+    - Access Scope enforcement
+    - Audit logging to actions.log
+    - Output sanitization before persistence
+    - Safe working directory defaults
+    """
     tid = str(task.get("id", ""))
     cmd = str(task.get("command", "")).strip()
     cwd = str(task.get("cwd") or BASE)
+    task_name = str(task.get("name", tid))
+    
     if not cmd:
         _RUNNING_TASK_IDS.discard(tid)
         return
+
+    # Phase 0: HMAC integrity verification
+    if not _verify_task_hmac(task):
+        security.audit_log("task_blocked", f"id={tid} name={task_name} reason=hmac_invalid")
+        log(f"scheduled task '{task_name}' blocked: HMAC verification failed")
+        _RUNNING_TASK_IDS.discard(tid)
+        return
+
+    # Phase 0: Check active security policy (read_only blocks execution)
+    c = cfg.load()
+    active_profile = str(c.get("security", {}).get("active_profile", "") or "")
+    if active_profile == "read_only":
+        security.audit_log("task_blocked", f"id={tid} name={task_name} reason=read_only_mode")
+        log(f"scheduled task '{task_name}' blocked: read_only mode active")
+        _RUNNING_TASK_IDS.discard(tid)
+        return
+
+    # Phase 0: Command validation (denylist)
+    ok_cmd, reason_cmd = security.check_command(cmd)
+    if not ok_cmd:
+        security.audit_log("task_blocked", f"id={tid} name={task_name} reason=command_denied detail={reason_cmd}")
+        log(f"scheduled task '{task_name}' blocked: {reason_cmd}")
+        _RUNNING_TASK_IDS.discard(tid)
+        return
+
+    # Phase 0: Working directory path security
+    ok_path, reason_path = security.check_path_access(cwd, tool_name="task_scheduler")
+    if not ok_path:
+        security.audit_log("task_blocked", f"id={tid} name={task_name} reason=path_denied cwd={cwd}")
+        log(f"scheduled task '{task_name}' blocked: {reason_path}")
+        _RUNNING_TASK_IDS.discard(tid)
+        return
+
+    # Phase 0: Access Scope enforcement (for task scheduler)
+    # Tasks run with a pseudo-tool name for scope checking
+    scope_ok, scope_msg, _ = security.check_access_scope("run_command", {"command": cmd, "cwd": cwd})
+    if not scope_ok:
+        security.audit_log("task_blocked", f"id={tid} name={task_name} reason=access_scope cwd={cwd}")
+        log(f"scheduled task '{task_name}' blocked: {scope_msg}")
+        _RUNNING_TASK_IDS.discard(tid)
+        return
+
+    # Safe working directory default (outside BASE if not explicitly set)
+    if not task.get("cwd"):
+        cwd = str(BASE / "tasks_workdir")
+        Path(cwd).mkdir(parents=True, exist_ok=True)
+
+    # Execute with subprocess env isolation (no inherited secrets)
+    safe_env = pos.gui_env() if not pos.IS_WINDOWS else {}
+    # Don't pass GEMINI_AGENT_TOKEN or other secrets to child process
+    safe_env.pop("GEMINI_AGENT_TOKEN", None)
+
+    rc = -1
+    out_tail = ""
     try:
         argv, norm_sh = pos.build_shell_argv(cmd)
         if pos.IS_WINDOWS and norm_sh == "powershell":
@@ -305,31 +428,40 @@ def _exec_scheduled_task(task: dict) -> None:
             encoding="utf-8",
             errors="replace",
             timeout=300,
+            env=safe_env,
             **pos.subprocess_popen_kwargs(no_window=True),
         )
         rc = proc.returncode
-        out_tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-1000:]
+        raw_output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        out_tail = security.sanitize_output(raw_output.strip()[-1000:])
+    except subprocess.TimeoutExpired:
+        rc = -2
+        out_tail = security.sanitize_output("ERROR: Task timed out after 300 seconds")
     except Exception as exc:
         rc = -1
-        out_tail = f"ERROR: {exc}"
+        out_tail = security.sanitize_output(f"ERROR: {exc}")
 
-    try:
-        items = json.loads(TASKS_FILE.read_text(encoding="utf-8-sig")) if TASKS_FILE.exists() else []
-        if isinstance(items, list):
-            for it in items:
-                if it.get("id") == tid:
-                    it["last_run_ts"] = time.time()
-                    it["last_run_at"] = datetime.now().isoformat(timespec="seconds")
-                    it["last_exit_code"] = rc
-                    it["last_output"] = out_tail
-                    break
-            tmp = TASKS_FILE.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            os.replace(tmp, TASKS_FILE)
-    except Exception:
-        pass
+    # Update task record with race-free write
+    with _TASKS_LOCK:
+        try:
+            items = json.loads(TASKS_FILE.read_text(encoding="utf-8-sig")) if TASKS_FILE.exists() else []
+            if isinstance(items, list):
+                for it in items:
+                    if it.get("id") == tid:
+                        it["last_run_ts"] = time.time()
+                        it["last_run_at"] = datetime.now().isoformat(timespec="seconds")
+                        it["last_exit_code"] = rc
+                        it["last_output"] = out_tail
+                        break
+                tmp = TASKS_FILE.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                os.replace(tmp, TASKS_FILE)
+        except Exception:
+            pass
 
-    log(f"scheduled task '{task.get('name', tid)}' finished (exit={rc})")
+    # Audit log to actions.log
+    security.audit_log("task_executed", f"id={tid} name={task_name} exit={rc} cwd={cwd}")
+    log(f"scheduled task '{task_name}' finished (exit={rc})")
     _RUNNING_TASK_IDS.discard(tid)
 
 

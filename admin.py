@@ -1191,18 +1191,61 @@ async def api_tasks_post(request: Request) -> JSONResponse:
     if not ok_cmd:
         return JSONResponse({"error": reason}, status_code=400)
 
+    # Phase 0: Validate working directory path security
+    cwd = str(body.get("cwd") or BASE_DIR)
+    ok_path, reason_path = security.check_path_access(cwd, tool_name="task_scheduler")
+    if not ok_path:
+        return JSONResponse({"error": reason_path}, status_code=400)
+
+    # Phase 0: Access Scope check for task creation
+    scope_ok, scope_msg, _ = security.check_access_scope("run_command", {"command": command, "cwd": cwd})
+    if not scope_ok:
+        return JSONResponse({"error": scope_msg}, status_code=403)
+
     items = security._read_json_retry(TASKS_FILE, [])
     if not isinstance(items, list):
         items = []
-    entry = {
-        "id": f"tsk_{int(time.time())}_{secrets.token_hex(3)}",
-        "name": name,
+    
+    # Build task spec for HMAC
+    task_spec = {
         "command": command,
-        "cwd": str(body.get("cwd") or BASE_DIR),
+        "cwd": cwd,
         "schedule_type": str(body.get("schedule_type") or "interval").lower(),
         "interval_minutes": max(1, int(body.get("interval_minutes") or 60)),
         "daily_time": str(body.get("daily_time") or "09:00").strip(),
         "enabled": bool(body.get("enabled", True)),
+        "id": f"tsk_{int(time.time())}_{secrets.token_hex(3)}",
+        "name": name,
+    }
+    # Compute HMAC for integrity
+    import hashlib, hmac
+    admin_token_path = BASE_DIR / "admin-token.txt"
+    hmac_key = b""
+    if admin_token_path.exists():
+        token = admin_token_path.read_text(encoding="utf-8-sig").strip()
+        if token:
+            hmac_key = hashlib.sha256(token.encode("utf-8")).digest()
+    if not hmac_key:
+        mcp_token = os.environ.get("GEMINI_AGENT_TOKEN", "").strip()
+        if mcp_token:
+            hmac_key = hashlib.sha256(mcp_token.encode("utf-8")).digest()
+    if not hmac_key:
+        hmac_key = hashlib.sha256(b"gemini-pc-agent-task-integrity").digest()
+    
+    canon = json.dumps({
+        "command": task_spec["command"],
+        "cwd": task_spec["cwd"],
+        "schedule_type": task_spec["schedule_type"],
+        "interval_minutes": task_spec["interval_minutes"],
+        "daily_time": task_spec["daily_time"],
+        "enabled": task_spec["enabled"],
+        "id": task_spec["id"],
+        "name": task_spec["name"],
+    }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    task_spec["hmac"] = hmac.new(hmac_key, canon.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    entry = {
+        **task_spec,
         "last_run_ts": 0,
         "last_run_at": None,
         "last_exit_code": None,
