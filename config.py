@@ -8,6 +8,7 @@ Single source of truth: ``config.json`` in the project root.
 - Enforces non-negotiable security invariants:
     * admin.host MUST stay "127.0.0.1" (never exposed publicly)
     * admin.port MUST NOT collide with server.port or tunnel.target_port
+- Phase 0: Schema v2 migration, Safe Recovery Mode, conservative first-install defaults.
 """
 
 from __future__ import annotations
@@ -15,7 +16,10 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
 import threading
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +27,9 @@ import platform_os as pos
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "config.json"
+
+# Schema version - increment when breaking changes require migration
+SCHEMA_VERSION = 2
 
 
 def get_app_version() -> str:
@@ -35,8 +42,10 @@ def get_app_version() -> str:
 
 APP_VERSION = get_app_version()
 
+# Phase 0: Conservative first-install defaults (Schema v2)
+# Fresh installs get deny-by-default, project-scoped access, approval required
 DEFAULT_CONFIG: dict[str, Any] = {
-    "version": 1,
+    "version": SCHEMA_VERSION,
     "server": {
         "host": "127.0.0.1",
         "port": 8767,
@@ -63,9 +72,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "totp": False,
     },
     "security": {
-        "default_policy": "allow",  # Fase 0 default preserves existing 23 tools; tightened in F2
-        "tool_policy": {},
-        "path_allowlist": [],
+        # Phase 0: Conservative first-install defaults (Schema v2)
+        "default_policy": "deny",           # deny-by-default for unknown tools
+        "tool_policy": {},                  # empty = use registry defaults
+        "path_allowlist": [],               # empty = not enforced unless configured
         "path_denylist": pos.default_path_denylist(),
         "command_denylist_regex": pos.default_command_denylist_regex(),
         "rate_limit": {
@@ -73,14 +83,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "per_hour": 300,
             "per_day": 2000,
         },
-        "require_approval": False,
-        "approval_timeout_seconds": 300,
+        "require_approval": True,           # approval required for mutating tools
+        "approval_timeout_seconds": 8,      # Phase 0: 8-second cap
         "undo_enabled": True,
         "undo_max_snapshots": 20,
         "access_scope": {
-            "mode": "full",  # full | project | app | combined
-            "allowed_projects": [],
-            "allowed_apps": [],
+            "mode": "project",              # Phase 0: project-scoped (fail-closed)
+            "allowed_projects": [],         # empty = blocks file/shell until configured
+            "allowed_apps": [],             # empty = blocks app/GUI until configured
             "restrict_global_gui": True,
         },
     },
@@ -111,6 +121,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 _lock = threading.RLock()
 _cached_mtime: float | None = None
 _cached_data: dict[str, Any] | None = None
+_last_migration_report: dict[str, Any] | None = None
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -156,6 +167,115 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
     return cfg
 
 
+def _migrate_v1_to_v2(raw: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """
+    Phase 0: Migrate v1 config to v2 with conservative defaults.
+    
+    Returns (migrated_config, migration_report)
+    migration_report contains:
+        - backup_path: path to pre-migration backup
+        - added_defaults: list of new default keys added
+        - merged_denylists: path_denylist/command_denylist merged additively
+        - removed_derived: keys removed (e.g., token_present)
+        - requires_consent: True if migration changes security posture
+    """
+    report = {
+        "backup_path": "",
+        "added_defaults": [],
+        "merged_denylists": {"path_denylist": [], "command_denylist_regex": []},
+        "removed_derived": [],
+        "requires_consent": False,
+        "warnings": [],
+    }
+    
+    # Create pre-migration backup
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup_path = CONFIG_FILE.with_name(f"config.json.backup_v1_{timestamp}")
+    try:
+        if CONFIG_FILE.exists():
+            shutil.copy2(CONFIG_FILE, backup_path)
+            report["backup_path"] = str(backup_path)
+    except OSError:
+        report["warnings"].append("Failed to create pre-migration backup")
+    
+    # Deep merge with v2 defaults (additive for lists)
+    merged = copy.deepcopy(DEFAULT_CONFIG)
+    
+    # Preserve existing values, add new defaults
+    def merge_dict(base: dict, override: dict, path: str = ""):
+        for key, val in override.items():
+            full_path = f"{path}.{key}" if path else key
+            if key not in base:
+                base[key] = copy.deepcopy(val)
+                report["added_defaults"].append(full_path)
+            elif isinstance(val, dict) and isinstance(base.get(key), dict):
+                merge_dict(base[key], val, full_path)
+            elif isinstance(val, list) and isinstance(base.get(key), list):
+                # Additive merge for denylists
+                if key in ("path_denylist", "command_denylist_regex"):
+                    existing = set(base[key])
+                    for item in val:
+                        if item not in existing:
+                            base[key].append(item)
+                            report["merged_denylists"][key].append(item)
+                # For other lists, preserve existing (don't overwrite)
+            # For scalars, preserve existing value (don't overwrite user config)
+    
+    merge_dict(merged, raw)
+    
+    # Remove derived configuration metadata (token_present, etc.)
+    derived_keys = ["token_present"]
+    for section in ("auth", "admin"):
+        if section in merged and isinstance(merged[section], dict):
+            for k in derived_keys:
+                if k in merged[section]:
+                    del merged[section][k]
+                    report["removed_derived"].append(f"{section}.{k}")
+    
+    # Force version to v2
+    merged["version"] = SCHEMA_VERSION
+    
+    # Migration requires consent if it changes security posture
+    report["requires_consent"] = True
+    
+    return merged, report
+
+
+def _enter_safe_recovery_mode(error: Exception) -> dict[str, Any]:
+    """
+    Phase 0: Safe Recovery Mode for corrupt config files.
+    
+    Preserves corrupt config as .corrupt.<ts>, loads minimal fail-closed config.
+    """
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    corrupt_path = CONFIG_FILE.with_name(f"config.json.corrupt.{timestamp}")
+    
+    try:
+        if CONFIG_FILE.exists():
+            shutil.copy2(CONFIG_FILE, corrupt_path)
+    except OSError:
+        pass
+    
+    # Minimal fail-closed config: deny-by-default, no external access
+    recovery_config = copy.deepcopy(DEFAULT_CONFIG)
+    recovery_config["_recovery_mode"] = True
+    recovery_config["_recovery_error"] = str(error)
+    recovery_config["_recovery_corrupt_path"] = str(corrupt_path)
+    recovery_config["_recovery_timestamp"] = datetime.now().isoformat()
+    
+    # Override to maximum restriction
+    recovery_config["security"]["default_policy"] = "deny"
+    recovery_config["security"]["require_approval"] = True
+    recovery_config["security"]["access_scope"]["mode"] = "project"
+    recovery_config["security"]["access_scope"]["allowed_projects"] = []
+    recovery_config["security"]["access_scope"]["allowed_apps"] = []
+    recovery_config["security"]["tool_policy"] = {}
+    recovery_config["tunnel"]["mode"] = "none"
+    recovery_config["admin"]["enabled"] = False
+    
+    return recovery_config
+
+
 def ensure_exists(path: Path = CONFIG_FILE) -> Path:
     """Create config.json with defaults if missing."""
     with _lock:
@@ -165,7 +285,7 @@ def ensure_exists(path: Path = CONFIG_FILE) -> Path:
 
 
 def load(path: Path = CONFIG_FILE, *, force: bool = False) -> dict[str, Any]:
-    """Load config.json with mtime caching and deep-merged defaults."""
+    """Load config.json with mtime caching, v1->v2 migration, and Safe Recovery Mode."""
     global _cached_mtime, _cached_data
     with _lock:
         if path != CONFIG_FILE:
@@ -186,8 +306,20 @@ def load(path: Path = CONFIG_FILE, *, force: bool = False) -> dict[str, Any]:
                 loaded = json.loads(path.read_text(encoding="utf-8-sig"))
                 if isinstance(loaded, dict):
                     raw = loaded
-            except (OSError, ValueError):
-                raw = {}
+            except (OSError, ValueError) as e:
+                # Phase 0: Corrupt config -> Safe Recovery Mode
+                recovery_config = _enter_safe_recovery_mode(e)
+                _cached_mtime = mtime
+                _cached_data = recovery_config
+                return copy.deepcopy(recovery_config)
+
+        # Phase 0: Migration v1 -> v2
+        raw_version = raw.get("version", 1)
+        if raw_version < SCHEMA_VERSION:
+            raw, migration_report = _migrate_v1_to_v2(raw)
+            # Store migration report for admin API
+            global _last_migration_report
+            _last_migration_report = migration_report
 
         merged = _validate(_deep_merge(DEFAULT_CONFIG, raw))
         _cached_mtime = mtime
@@ -196,10 +328,16 @@ def load(path: Path = CONFIG_FILE, *, force: bool = False) -> dict[str, Any]:
 
 
 def save(cfg: dict[str, Any], path: Path = CONFIG_FILE) -> dict[str, Any]:
-    """Validate and atomically write config.json."""
+    """Validate and atomically write config.json. Strips derived config metadata."""
     global _cached_mtime, _cached_data
     with _lock:
-        validated = _validate(_deep_merge(DEFAULT_CONFIG, cfg))
+        # Strip derived configuration metadata before saving
+        clean_cfg = copy.deepcopy(cfg)
+        for section in ("auth", "admin"):
+            if section in clean_cfg and isinstance(clean_cfg[section], dict):
+                clean_cfg[section].pop("token_present", None)
+        
+        validated = _validate(_deep_merge(DEFAULT_CONFIG, clean_cfg))
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(validated, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         os.replace(tmp, path)
@@ -235,11 +373,35 @@ def set_value(dotted_key: str, value: Any, path: Path = CONFIG_FILE) -> dict[str
 
 
 def get_redacted(path: Path = CONFIG_FILE) -> dict[str, Any]:
-    """Return config safe for API responses (no raw token values)."""
-    cfg = load(path)
+    """Return config safe for API responses (no raw token values). Does not mutate stored config."""
+    cfg = copy.deepcopy(load(path))
     # Token files only hold filenames, never raw secrets, but mark status explicitly.
     auth_file = BASE_DIR / str(cfg.get("auth", {}).get("token_file", "secret-token.txt"))
     admin_file = BASE_DIR / str(cfg.get("admin", {}).get("token_file", "admin-token.txt"))
     cfg.setdefault("auth", {})["token_present"] = auth_file.exists() and bool(auth_file.read_text(encoding="utf-8-sig").strip())
     cfg.setdefault("admin", {})["token_present"] = admin_file.exists() and bool(admin_file.read_text(encoding="utf-8-sig").strip())
     return cfg
+
+
+def get_migration_report() -> dict[str, Any] | None:
+    """Return the last migration report (for admin API)."""
+    global _last_migration_report
+    return _last_migration_report
+
+
+def is_recovery_mode() -> bool:
+    """Check if currently in Safe Recovery Mode."""
+    cfg = load()
+    return cfg.get("_recovery_mode", False)
+
+
+def get_recovery_info() -> dict[str, Any] | None:
+    """Return recovery mode info if in Safe Recovery Mode."""
+    cfg = load()
+    if not cfg.get("_recovery_mode"):
+        return None
+    return {
+        "error": cfg.get("_recovery_error"),
+        "corrupt_path": cfg.get("_recovery_corrupt_path"),
+        "timestamp": cfg.get("_recovery_timestamp"),
+    }

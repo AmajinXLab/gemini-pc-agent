@@ -221,6 +221,12 @@ def _isolated_runtime_env(tdp: Path, *, fake_mcp_token: str = "test_mcp_tok_isol
     action_log = logs_dir / "actions.log"
 
     base_cfg = copy.deepcopy(cfg.DEFAULT_CONFIG)
+    # Phase 0: Configure conservative defaults for isolated testing
+    base_cfg["security"]["default_policy"] = "allow"
+    base_cfg["security"]["require_approval"] = False
+    base_cfg["security"]["access_scope"]["mode"] = "full"
+    base_cfg["security"]["access_scope"]["allowed_projects"] = [str(tdp)]
+    base_cfg["security"]["access_scope"]["allowed_apps"] = []
     base_cfg["security"]["undo_enabled"] = True
     base_cfg["features"]["memory_file"] = "memory.md"
     cfg_f.write_text(json.dumps(base_cfg, indent=2) + "\n", encoding="utf-8")
