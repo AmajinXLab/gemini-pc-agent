@@ -1,7 +1,7 @@
 # Gemini PC Agent — Incident Register
 
 **Last Updated:** 2026-12-04
-**Audit Baseline:** `main` at `41cfdef` (`VERSION`: `1.4.0`, tag: `v1.4.0`; held candidate `v1.4.1` unreleased)
+**Audit Baseline:** `main` at `048b0bb` (`VERSION`: `1.4.1`, tag: `v1.4.1` — **RELEASED / PUBLISHED**; Phase 0 Batch 1 & Batch 2 static audit complete, implementation not started)
 **Policy:** An incident is **never** marked `RESOLVED` or `VERIFIED FIXED` merely because code was analyzed or changed. Resolution requires implementing the fix and passing its acceptance criteria.
 
 > **Public Redaction Notice:** This public register records incident symptoms, impact, priorities, statuses, root-cause confidence, and acceptance criteria. Detailed line numbers, internal call paths, and private runtime logs are maintained separately in internal project documentation.
@@ -17,8 +17,8 @@
 | `INC-003` | Gemini Web request timeout around 20 seconds | **P0** | High (empirical ~20s window + missing soft timeout) | `OPEN` | Phase 2 |
 | `INC-004` | Gemini Web blocks file-writing arguments containing local URLs | **P1** | Medium (observed gateway behavior; no local template mechanism yet) | `OPEN` | Phase 3 |
 | `INC-005` | Linux/Windows feature, identity, capability, and installer differences | **P1** | High (confirmed by repository static audit) | `OPEN` | Phase 4 |
-| `INC-006` | Scheduler executes commands outside the normal MCP tool policy pipeline | **P0** | High (confirmed by static audit) | `OPEN` | Phase 0 / Phase 2 |
-| `INC-007` | Security defaults and policy/configuration protections require least-privilege hardening | **P0** | High (confirmed by static audit) | `OPEN` | Phase 0 |
+| `INC-006` | Scheduler executes commands outside the normal MCP tool policy pipeline | **P0** | High (confirmed by Phase 0 Batch 2 static audit on `v1.4.1`) | `OPEN` | Phase 0 / Phase 2 |
+| `INC-007` | Security defaults and policy/configuration protections require least-privilege hardening | **P0** | High (confirmed by Phase 0 Batch 1 & 2 static audit on `v1.4.1`) | `OPEN` | Phase 0 |
 | `INC-008` | Gemini Web / `WindowsPCAgent` connection interruption after Dashboard restart (2026-12-04) | **P0** | Low–Medium (**Hypothesis only** — root cause not proven) | `OPEN / UNDER INVESTIGATION` | Investigation / Operational Reliability |
 
 ---
@@ -107,7 +107,7 @@
   - Linux reports an accurate node identity (or configured `server.name`) and hides unavailable Windows UIA tools in `list_tools()`.
   - Linux autostart persists across logout/reboot when enabled, and disabling autostart neither terminates active services nor deletes user data.
   - Dashboard accurately renders platform identity, capabilities, and autostart backend state.
-- **Verification Limitations:** Audit is based strictly on repository source in `<windows-dev-workspace>`; the live Linux deployment at `<linux-deploy-dir>` (currently on `v1.4.0`) was not modified or tested.
+- **Verification Limitations:** Audit is based strictly on repository source in `<windows-dev-workspace>`; the live Linux deployment at `<linux-deploy-dir>` (still on `v1.4.0`, untouched after the `v1.4.1` release) was not modified or tested.
 
 ---
 
@@ -115,14 +115,14 @@
 
 - **Priority:** `P0`
 - **Status:** `OPEN`
-- **Root-Cause Confidence:** `High` (confirmed by static audit on 2026-12-04)
-- **Symptoms:** Local scheduled tasks executed by the background Watchdog run through a separate command execution path that does not enforce the standard MCP security policy pipeline.
-- **Impact:** Scheduled tasks bypass runtime command policy checks, Access Scope validation, approval workflows, standard audit logging, and output secret sanitization, weakening enforcement consistency across execution channels.
-- **Audit Summary:** Static review confirmed that scheduled task execution does not share the MCP policy evaluation and supervision pipeline and persists task output without redaction. Full code-level evidence and remediation steps are recorded in private internal audit notes.
+- **Root-Cause Confidence:** `High` (confirmed by Phase 0 Batch 2 static audit on `v1.4.1` / `048b0bb`)
+- **Symptoms:** Local scheduled tasks executed by the background Watchdog — as well as manual task execution triggered from the Admin Dashboard — operate outside the standard MCP security policy pipeline.
+- **Impact:** Scheduled tasks bypass runtime command policy checks (including `read_only` mode), Access Scope and working-directory validation, approval/integrity checks, standard audit logging (`actions.log`), and output secret sanitization, weakening enforcement consistency across execution channels.
+- **Audit Summary:** Phase 0 Batch 2 static review on `v1.4.1` (`048b0bb`) confirmed that Watchdog automated execution does not invoke the security policy engine, persists unredacted task output, lacks safe working-directory validation, and lacks cross-process locking on task storage; Dashboard manual task runs similarly bypass active security profiles and Access Scope checks. Target remediation design (Unified Security Gateway + full-specification HMAC verification + `read_only` blocking across both Watchdog and Dashboard manual runs) is locked for Phase 0 and Phase 2, but **not yet implemented**. Full code-level evidence is recorded in private internal audit notes.
 - **Affected Components:** Watchdog scheduler, Admin Dashboard task management endpoints, background job manager, security policy engine.
 - **Required Acceptance Criteria:**
-  - Scheduled task execution routes through the shared Process Supervisor and enforces the same command policy, working directory/Access Scope validation, approval rules, audit logging, and secret redaction as MCP tool calls.
-  - Scheduled task storage is protected against unauthorized modification by ordinary filesystem tools.
+  - Scheduled task creation, Watchdog automated execution, and Dashboard manual execution enforce the same policy evaluation (including blocking in `read_only`), command denylist, working-directory/Access Scope validation, full-specification HMAC integrity/approval verification, audit logging (`actions.log`), subprocess environment isolation, and output secret redaction as MCP tool calls.
+  - Scheduled task storage is protected against unauthorized modification by ordinary filesystem tools and cross-process write races.
 - **Verification Limitations:** Confirmed via static source audit only; no live runtime mutation or active exploitation was performed.
 
 ---
@@ -131,17 +131,18 @@
 
 - **Priority:** `P0`
 - **Status:** `OPEN`
-- **Root-Cause Confidence:** `High` (confirmed by static audit on 2026-12-04)
-- **Symptoms:** First-install defaults grant broad local access without approval, and policy/filesystem enforcement exhibits open `P0` hardening gaps across unregistered tools, read-only presets, external MCP tools, and sensitive configuration files.
-- **Impact:** Fresh installations do not default to least-privilege operation, and inconsistencies across tool classification, read-only policy presets, Access Scope coverage, and configuration file protection leave critical security boundaries incomplete until Phase 0 hardening is implemented and verified.
-- **Audit Summary:** Static source review confirmed four open `P0` hardening areas requiring Phase 0 remediation: (1) overly permissive first-install security defaults, (2) inconsistent fail-closed handling for unknown tools and read-only presets across profile/Dashboard controls, (3) incomplete Access Scope enforcement for external MCP tools, and (4) insufficient protection of application configuration and sensitive files against ordinary filesystem operations. Detailed technical traces and remediation designs are maintained in private internal documentation.
-- **Affected Components:** Configuration defaults & schema, security policy engine, Access Scope engine, Admin Dashboard policy controls, profile manager, MCP server dispatch, filesystem tools.
+- **Root-Cause Confidence:** `High` (confirmed by Phase 0 Batch 1 & Batch 2 static audit on `v1.4.1` / `048b0bb`)
+- **Symptoms:** First-install defaults grant broad local access without approval, and policy, Access Scope, approval, configuration-migration, and filesystem enforcement exhibit open `P0` hardening gaps across unregistered tools, read-only presets, external MCP tools, and sensitive configuration files.
+- **Impact:** Fresh installations do not default to least-privilege operation, and cross-channel inconsistencies across tool classification, read-only policy controls, Access Scope enforcement, approval workflows, and configuration/path protection leave critical security boundaries incomplete until Phase 0 hardening is implemented and verified.
+- **Audit Summary:** Phase 0 Batch 1 & Batch 2 static review on `v1.4.1` (`048b0bb`) confirmed all `P0-01`–`P0-07` hardening gaps: (1) permissive first-install defaults and incomplete platform denylists, (2) fail-open policy evaluation for unknown or undiscovered tools, (3) divergent `read_only` enforcement between Profile Manager and Admin Dashboard (plus Access Scope widening), (4) missing unified registry, default-deny governance, Access Scope enforcement, and credential/environment isolation for external MCP tools, (5) incomplete protection of canonical runtime configuration/secret files, parent directories, and configuration-driven memory and vault path confinement, (6) narrow, unredacted, and gateway-blocking approval workflows, and (7) missing schema v2 migration, rollback, and fail-closed recovery on corrupt configs. The Phase 0 target architecture and six user design decisions are locked (`Conditional GO`), but **no fix has been implemented yet**. Detailed technical traces are maintained in private internal documentation.
+- **Affected Components:** Configuration defaults & schema, security policy engine, Access Scope engine, authoritative tool registry (planned), external MCP bridge, Admin Dashboard policy controls, profile manager, MCP server dispatch, filesystem/productivity/Obsidian tools.
 - **Required Acceptance Criteria:**
-  - Conservative first-install security defaults are enforced for new installations while existing user configurations are never silently overwritten (migration report + explicit consent required).
-  - Unknown or unregistered tools fail closed (`deny`).
-  - Both profile-based and Dashboard `read_only` modes block every mutating tool (built-in and external MCP).
-  - External MCP tools obey local Access Scope checks.
-  - Application configuration and sensitive/secret files cannot be modified, moved, or deleted via ordinary filesystem tools.
+  - Conservative schema v2 first-install defaults are enforced for new installations while existing user configurations are never silently overwritten (backup, migration report, explicit consent, rollback, and fail-closed Safe Recovery Mode on corrupt configs).
+  - Unknown, unregistered, malformed-policy, and undiscovered tools fail closed (`deny`).
+  - Both profile-based and Dashboard `read_only` modes enforce identical deny-by-default rules across built-in and external MCP tools while preserving existing Access Scope restrictions.
+  - External MCP tools default to `deny` until explicitly reviewed and obey local Access Scope, path security, environment isolation, and output redaction.
+  - Canonical application configuration, secret files, parent directories, and configured memory paths / approved vault locations cannot be abused via ordinary filesystem tools; raw MCP reads of sensitive runtime configs are blocked.
+  - Two-phase approval caps synchronous waits at 8 seconds with argument-bound pending tickets, zero orphan execution, and redacted queue/audit records.
 - **Verification Limitations:** Confirmed via static source audit only; no live exploitation was performed, and legacy security integration tests were not run because they mutate active runtime configuration.
 
 ---
