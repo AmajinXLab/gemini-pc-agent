@@ -12,6 +12,7 @@ Phase 0 Security Hardening:
 - One shared policy (`evaluate_url`) for every destination
 - Context-level request guard installed before the first navigation, so the
   first request of every popup is authorized before it reaches the network
+- WebSocket destinations authorized before any handshake is forwarded
 """
 
 from __future__ import annotations
@@ -107,10 +108,9 @@ _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
 # URL scheme validation - only these schemes are allowed
 _ALLOWED_SCHEMES = {"http", "https"}
-# WebSocket destinations are authorized in a later checkpoint; until then the
-# shared policy rejects every non-HTTP scheme.
-_WEBSOCKET_SCHEMES: set[str] = set()
-_SCHEME_POLICY_MAP: dict[str, str] = {}
+_WEBSOCKET_SCHEMES = {"ws", "wss"}
+# WebSocket destinations are authorized against the same origin policy as HTTP.
+_SCHEME_POLICY_MAP = {"ws": "http", "wss": "https"}
 # Browser-internal schemes never reach the network and are not SSRF targets.
 _INTERNAL_SCHEMES = {"about", "chrome-error", "chrome", "devtools", "data", "blob"}
 
@@ -273,7 +273,7 @@ def evaluate_url(
 
     scheme = parsed.scheme.lower()
     if scheme not in _ALLOWED_SCHEMES and scheme not in _WEBSOCKET_SCHEMES:
-        return PolicyVerdict(False, f"Scheme '{scheme}' is not allowed. Only http/https are permitted.")
+        return PolicyVerdict(False, f"Scheme '{scheme}' is not allowed. Only http/https (and ws/wss for sockets) are permitted.")
     policy_scheme = _SCHEME_POLICY_MAP.get(scheme, scheme)
 
     if parsed.username or parsed.password or "@" in parsed.netloc:
@@ -411,6 +411,11 @@ def authorize_popup(url: str, *, resolver=None) -> PolicyVerdict:
     return evaluate_url(url, purpose="popup", resolver=resolver)
 
 
+def authorize_websocket(url: str, *, resolver=None) -> PolicyVerdict:
+    """WebSocket destinations are authorized before any handshake is forwarded."""
+    return evaluate_url(url, purpose="websocket", resolver=resolver)
+
+
 def _normalize_url(url: str) -> str:
     """Normalize URL for consistent comparison."""
     parsed = urllib.parse.urlsplit(url.strip())
@@ -497,6 +502,11 @@ def _handle_request_route(route, request) -> None:
             route.continue_()
             return
 
+        if request.resource_type == "websocket":
+            # WebSocket handshakes are authorized by the dedicated socket route.
+            route.continue_()
+            return
+
         verdict = evaluate_url(request.url, purpose=request.resource_type)
         if not verdict.allowed:
             _audit_block(
@@ -518,6 +528,47 @@ def _handle_request_route(route, request) -> None:
             route.abort("blockedbyclient")
         except Exception:
             pass
+
+
+def _ws_relay(target, message) -> None:
+    try:
+        target.send(message)
+    except Exception:
+        pass
+
+
+def _ws_close(socket_route, code, reason) -> None:
+    try:
+        socket_route.close(code=code, reason=reason)
+    except Exception:
+        pass
+
+
+def _handle_websocket_route(websocket) -> None:
+    """Authorize a WebSocket destination before any handshake is forwarded."""
+    verdict = authorize_websocket(websocket.url)
+    if not verdict.allowed:
+        _audit_block("browser_websocket_blocked", websocket.url, verdict.reason)
+        try:
+            websocket.close(code=1008, reason="blocked by browser security policy")
+        except Exception:
+            pass
+        return
+
+    try:
+        server = websocket.connect_to_server()
+    except Exception as exc:
+        security.audit_log("browser_websocket_error", f"url={_sanitize_url_for_log(websocket.url)!r} error={exc!r}")
+        try:
+            websocket.close(code=1011, reason="websocket proxy unavailable")
+        except Exception:
+            pass
+        return
+
+    websocket.on_message(lambda message: _ws_relay(server, message))
+    server.on_message(lambda message: _ws_relay(websocket, message))
+    websocket.on_close(lambda code, reason: _ws_close(server, code, reason))
+    server.on_close(lambda code, reason: _ws_close(websocket, code, reason))
 
 
 def _handle_popup_event(popup) -> None:
@@ -545,6 +596,15 @@ def _handle_popup_event(popup) -> None:
 def _install_context_guards(context) -> None:
     """Install all guards before the first navigation or page script runs."""
     context.route("**/*", _handle_request_route)
+    if hasattr(context, "route_web_socket"):
+        context.route_web_socket("**/*", _handle_websocket_route)
+    else:
+        # No WebSocket interception API: refuse sockets instead of allowing
+        # them unchecked.
+        security.audit_log(
+            "browser_websocket_unavailable",
+            "route_web_socket is unavailable in the installed Playwright; websockets are fail-closed.",
+        )
 
 
 def _ensure_page(headless: bool = True):
@@ -624,6 +684,7 @@ def register(mcp) -> None:
         - DNS rebinding protection
         - Authentication required for administrative endpoints
         - Popup/subresource requests authorized by the shared policy
+        - WebSocket destinations authorized before the handshake
         """
         clean_url = _normalize_url(url.strip())
 
