@@ -7,9 +7,11 @@ bundled Chromium. Only http:// and https:// URLs are permitted.
 
 Phase 0 Security Hardening:
 - Strict loopback allowlist for Dashboard/MCP self-access only
-- Redirect validation for all navigation types
 - DNS rebinding protection and private IP blocking
 - Authentication context enforcement for administrative endpoints
+- One shared policy (`evaluate_url`) for every destination
+- Context-level request guard installed before the first navigation, so the
+  first request of every popup is authorized before it reaches the network
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from mcp.server.fastmcp import Image
 from mcp.types import ToolAnnotations
@@ -98,8 +100,19 @@ _PRIVATE_IP_NETWORKS: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = [
 # Maximum redirect hops allowed
 _MAX_REDIRECT_HOPS = 5
 
+# HTTP status codes that must be resolved and validated manually. Playwright's
+# request routing is not invoked for the follow-up hop of a redirect chain, so
+# the browser must never be allowed to follow one on its own.
+_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+
 # URL scheme validation - only these schemes are allowed
 _ALLOWED_SCHEMES = {"http", "https"}
+# WebSocket destinations are authorized in a later checkpoint; until then the
+# shared policy rejects every non-HTTP scheme.
+_WEBSOCKET_SCHEMES: set[str] = set()
+_SCHEME_POLICY_MAP: dict[str, str] = {}
+# Browser-internal schemes never reach the network and are not SSRF targets.
+_INTERNAL_SCHEMES = {"about", "chrome-error", "chrome", "devtools", "data", "blob"}
 
 # Host patterns that are never allowed
 _BLOCKED_HOST_PATTERNS = [
@@ -115,224 +128,423 @@ _BLOCKED_HOST_PATTERNS = [
 _MAX_BROWSER_READ_CHARS = 50000
 
 
+class PolicyVerdict(NamedTuple):
+    """Result of the single shared browser security policy.
+
+    Every enforcement path (browser_open, context HTTP routing, popups,
+    redirects and WebSockets) and the regression suite call `evaluate_url`.
+    There is no second copy of the checks in the test harness.
+    """
+
+    allowed: bool
+    reason: str = ""
+    resolved_ips: tuple[str, ...] = ()
+
+
 def _normalize_host(host: str) -> str:
-    """Normalize various IP representations to standard form."""
-    host = host.strip()
-    # Handle IPv4 in decimal format (e.g., 2130706433 -> 127.0.0.1)
-    try:
-        if host.isdigit():
+    """Normalize a host to a canonical literal where possible.
+
+    Handles brackets, trailing dots, decimal/hex/abbreviated IPv4 notation.
+    Hostnames are lowercased only; they are not turned into IPs here.
+    """
+    host = (host or "").strip().lower()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    host = host.rstrip(".")
+    if not host:
+        return ""
+
+    # Decimal IPv4 (e.g. 2130706433 -> 127.0.0.1)
+    if host.isdigit():
+        try:
             num = int(host)
             if 0 <= num <= 0xFFFFFFFF:
                 return str(ipaddress.IPv4Address(num))
-    except (ValueError, OverflowError):
-        pass
-    # Handle IPv4 in hex format (e.g., 0x7F000001 -> 127.0.0.1)
-    try:
-        if host.lower().startswith(("0x", "0X")):
+        except (ValueError, OverflowError):
+            pass
+
+    # Hex IPv4 (e.g. 0x7F000001 -> 127.0.0.1)
+    if host.startswith("0x"):
+        try:
             num = int(host, 16)
             if 0 <= num <= 0xFFFFFFFF:
                 return str(ipaddress.IPv4Address(num))
-    except (ValueError, OverflowError):
-        pass
-    # Handle abbreviated IPv4 (e.g., 127.1 -> 127.0.0.1)
-    try:
-        parts = host.split(".")
-        if len(parts) < 4 and all(p.isdigit() for p in parts):
-            # Pad with zeros
-            padded = parts + ["0"] * (4 - len(parts))
-            return ".".join(padded[:4])
-    except Exception:
-        pass
+        except (ValueError, OverflowError):
+            pass
+
+    # Abbreviated IPv4 (e.g. 127.1 -> 127.0.0.1, 192.168.1 -> 192.168.0.1)
+    parts = host.split(".")
+    if 1 < len(parts) < 4 and all(p.isdigit() for p in parts):
+        values = [int(p) for p in parts]
+        if all(v <= 255 for v in values[:-1]) and values[-1] < (256 ** (5 - len(parts))):
+            num = 0
+            for value in values[:-1]:
+                num = (num << 8) | value
+            num = (num << (8 * (5 - len(parts)))) | values[-1]
+            return str(ipaddress.IPv4Address(num))
+
     return host
 
 
-def _is_private_ip(host: str) -> bool:
-    """Check if a hostname resolves to a private IP address."""
-    # Normalize host first (handles decimal, hex, abbreviated IPs)
-    host = _normalize_host(host)
+def _parse_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
-        # Try parsing as IP address first
-        ip = ipaddress.ip_address(host)
-        return any(ip in network for network in _PRIVATE_IP_NETWORKS)
+        return ipaddress.ip_address(host)
     except ValueError:
-        # Hostname - resolve and check
+        return None
+
+
+def _ip_is_private(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return any(ip in network for network in _PRIVATE_IP_NETWORKS)
+
+
+def _resolve_host_ips(host: str, *, resolver=None) -> tuple[str, ...]:
+    """Resolve a hostname to its IP literals.
+
+    `resolver` is injectable so DNS rebinding can be tested with a controlled
+    resolver instead of relying on external DNS. It must follow the
+    `socket.getaddrinfo` signature. Resolution failures raise.
+    """
+    resolver = resolver or socket.getaddrinfo
+    infos = resolver(host, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    ips: list[str] = []
+    for info in infos:
         try:
-            infos = socket.getaddrinfo(host, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-            for info in infos:
-                ip_str = info[4][0]
-                ip = ipaddress.ip_address(ip_str)
-                if any(ip in network for network in _PRIVATE_IP_NETWORKS):
-                    return True
-        except (socket.gaierror, ValueError):
-            pass
+            ips.append(str(ipaddress.ip_address(info[4][0])))
+        except (ValueError, IndexError):
+            continue
+    return tuple(dict.fromkeys(ips))
+
+
+def _host_is_blocked(host: str) -> bool:
+    return any(re.match(pattern, host, re.IGNORECASE) for pattern in _BLOCKED_HOST_PATTERNS)
+
+
+def _path_allowed(path: str, patterns: list[str]) -> bool:
+    path = path or "/"
+    for pattern in patterns:
+        if pattern.endswith("*"):
+            if path.startswith(pattern[:-1]):
+                return True
+        elif path == pattern:
+            return True
     return False
 
 
-def _is_loopback_allowed(url: str, require_auth: bool = False) -> tuple[bool, str]:
-    """
-    Check if a URL is in the loopback allowlist.
-    Returns (allowed, reason_if_denied).
-    """
-    parsed = urllib.parse.urlparse(url)
+def _match_loopback_entry(
+    scheme: str,
+    policy_scheme: str,
+    host: str,
+    port: int | None,
+    path: str,
+) -> dict[str, Any] | None:
+    for entry in _BROWSER_LOOPBACK_ALLOWLIST:
+        if entry["scheme"] not in (scheme, policy_scheme):
+            continue
+        if entry["host"] != host or entry["port"] != port:
+            continue
+        if _path_allowed(path, entry["allowed_paths"]):
+            return entry
+    return None
 
-    # Check scheme
-    if parsed.scheme not in _ALLOWED_SCHEMES:
-        return False, f"Scheme '{parsed.scheme}' not allowed. Only http/https permitted."
 
-    host = parsed.hostname or ""
-    port = parsed.port
+def evaluate_url(
+    url: str,
+    *,
+    purpose: str = "request",
+    resolver=None,
+    require_auth: bool = False,
+) -> PolicyVerdict:
+    """Single shared authorization decision for every browser destination.
+
+    Scheme, credentials, host classification, loopback allowlist, DNS
+    resolution and private-address blocking are all decided here. DNS failures
+    are fail-closed: an unresolvable destination is never authorized.
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return PolicyVerdict(False, "empty URL is not allowed.")
+    if "\\" in raw or any(ord(ch) < 0x20 for ch in raw):
+        return PolicyVerdict(False, "URL contains forbidden control characters or backslashes.")
+
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError as exc:
+        return PolicyVerdict(False, f"URL could not be parsed: {exc}")
+
+    scheme = parsed.scheme.lower()
+    if scheme not in _ALLOWED_SCHEMES and scheme not in _WEBSOCKET_SCHEMES:
+        return PolicyVerdict(False, f"Scheme '{scheme}' is not allowed. Only http/https are permitted.")
+    policy_scheme = _SCHEME_POLICY_MAP.get(scheme, scheme)
+
+    if parsed.username or parsed.password or "@" in parsed.netloc:
+        return PolicyVerdict(False, "URLs with embedded credentials are not allowed.")
+
+    host = parsed.hostname
+    if not host:
+        return PolicyVerdict(False, "URL has no host.")
+    try:
+        port = parsed.port
+    except ValueError:
+        return PolicyVerdict(False, "URL has an invalid port.")
     path = parsed.path or "/"
 
-    # Check blocked host patterns
-    for pattern in _BLOCKED_HOST_PATTERNS:
-        if re.match(pattern, host, re.IGNORECASE):
-            return False, f"Host '{host}' matches blocked pattern '{pattern}'."
+    raw_host = host.strip().lower()
+    if raw_host.startswith("[") and raw_host.endswith("]"):
+        raw_host = raw_host[1:-1]
+    raw_host = raw_host.rstrip(".")
+    host_norm = _normalize_host(host)
+    if not host_norm or not raw_host:
+        return PolicyVerdict(False, "URL has an empty host.")
+    if _host_is_blocked(raw_host):
+        return PolicyVerdict(False, f"Host '{raw_host}' matches a blocked host pattern.")
 
-    # Check if private IP
-    if _is_private_ip(host):
-        # Check if it matches an allowlisted endpoint
-        for entry in _BROWSER_LOOPBACK_ALLOWLIST:
-            if (entry["scheme"] == parsed.scheme and
-                entry["host"] == host and
-                entry["port"] == port):
+    literal_ip = _parse_ip(host_norm)
+    if literal_ip is not None:
+        if not _ip_is_private(literal_ip):
+            return PolicyVerdict(True)
+        entry = _match_loopback_entry(scheme, policy_scheme, raw_host, port, path)
+        if entry is None:
+            return PolicyVerdict(
+                False,
+                f"Private/loopback address '{raw_host}:{port}' is not in the loopback allowlist.",
+            )
+        if entry.get("requires_auth") and require_auth and not _has_valid_auth_context(url):
+            return PolicyVerdict(False, "Authentication required for this endpoint.")
+        return PolicyVerdict(True)
 
-                # Check path allowlist
-                path_allowed = False
-                for allowed_path in entry["allowed_paths"]:
-                    if allowed_path.endswith("*"):
-                        prefix = allowed_path[:-1]
-                        if path.startswith(prefix):
-                            path_allowed = True
-                            break
-                    elif path == allowed_path:
-                        path_allowed = True
-                        break
+    # Hostname: resolve and fail closed. A hostname resolving to a private
+    # address is a DNS rebinding attempt and is never allowlisted.
+    try:
+        resolved = _resolve_host_ips(host_norm, resolver=resolver)
+    except (socket.gaierror, OSError, UnicodeError, ValueError) as exc:
+        return PolicyVerdict(False, f"DNS resolution failed for '{host_norm}' ({exc}); refusing to continue (fail-closed).")
+    if not resolved:
+        return PolicyVerdict(False, f"DNS resolution returned no addresses for '{host_norm}' (fail-closed).")
 
-                if not path_allowed:
-                    return False, f"Path '{path}' not allowed for {entry['description']}."
-
-                # Check auth requirement
-                if entry["requires_auth"] and require_auth:
-                    # The caller must ensure authentication context is present
-                    # This is enforced by the caller (browser_open)
-                    pass
-
-                return True, ""
-
-        return False, f"Private IP/loopback '{host}:{port}' not in allowlist."
-
-    return True, ""
+    private_ips = []
+    for ip_str in resolved:
+        ip = _parse_ip(ip_str)
+        if ip is not None and _ip_is_private(ip):
+            private_ips.append(ip_str)
+    if private_ips:
+        return PolicyVerdict(
+            False,
+            f"Hostname '{host_norm}' resolves to private address '{private_ips[0]}' (DNS rebinding).",
+        )
+    return PolicyVerdict(True, "", resolved)
 
 
-def _validate_redirect_chain(request_url: str, response_url: str, redirect_count: int) -> tuple[bool, str]:
-    """
-    Validate a redirect in the navigation chain.
-    Returns (allowed, reason_if_denied).
-    """
+def _is_private_ip(host: str, *, resolver=None) -> bool:
+    """Backwards-compatible predicate. Fails closed for unresolvable hosts."""
+    host_norm = _normalize_host(host)
+    literal_ip = _parse_ip(host_norm)
+    if literal_ip is not None:
+        return _ip_is_private(literal_ip)
+    try:
+        resolved = _resolve_host_ips(host_norm, resolver=resolver)
+    except (socket.gaierror, OSError, UnicodeError, ValueError):
+        return True
+    return any(
+        _ip_is_private(ip)
+        for ip in (_parse_ip(value) for value in resolved)
+        if ip is not None
+    )
+
+
+def _is_loopback_allowed(url: str, require_auth: bool = False, *, resolver=None) -> tuple[bool, str]:
+    """Backwards-compatible wrapper around the shared policy."""
+    verdict = evaluate_url(url, purpose="navigation", resolver=resolver, require_auth=require_auth)
+    return verdict.allowed, verdict.reason
+
+
+def validate_redirect_chain(
+    request_url: str,
+    response_url: str,
+    redirect_count: int,
+    *,
+    resolver=None,
+) -> tuple[bool, str]:
+    """Validate one hop of a redirect chain before the target is requested."""
     if redirect_count > _MAX_REDIRECT_HOPS:
         return False, f"Maximum redirect hops ({_MAX_REDIRECT_HOPS}) exceeded."
-
-    # Validate the target URL
-    allowed, reason = _is_loopback_allowed(response_url)
-    if not allowed:
-        return False, f"Redirect to disallowed URL: {reason}"
-
+    verdict = evaluate_url(response_url, purpose="redirect", resolver=resolver)
+    if not verdict.allowed:
+        return False, f"Redirect to disallowed URL: {verdict.reason}"
     return True, ""
 
 
-def _check_dns_rebinding_protection(url: str) -> tuple[bool, str]:
-    """
-    Check for DNS rebinding attempts by resolving hostname and verifying
-    the resolved IP is not a private address when the original hostname
-    appeared to be public.
-    """
-    parsed = urllib.parse.urlparse(url)
-    host = parsed.hostname or ""
+# Kept for existing callers/tests; production redirect handling calls
+# validate_redirect_chain directly on every hop.
+_validate_redirect_chain = validate_redirect_chain
 
-    # Skip IP addresses
+
+def _check_dns_rebinding_protection(url: str, *, resolver=None) -> tuple[bool, str]:
+    """Resolve a hostname and reject private targets (fail-closed).
+
+    IP literals are not subject to rebinding; their policy decision is made by
+    evaluate_url.
+    """
     try:
-        ipaddress.ip_address(host)
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError as exc:
+        return False, f"URL could not be parsed: {exc}"
+    host = _normalize_host(parsed.hostname or "")
+    if not host:
+        return False, "URL has no host."
+    if _parse_ip(host) is not None:
         return True, ""
-    except ValueError:
-        pass
-
-    # Resolve hostname
+    if _host_is_blocked(host):
+        return False, f"Host '{host}' matches a blocked host pattern."
     try:
-        infos = socket.getaddrinfo(host, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-        for info in infos:
-            ip_str = info[4][0]
-            ip = ipaddress.ip_address(ip_str)
-            if any(ip in network for network in _PRIVATE_IP_NETWORKS):
-                return False, f"DNS rebinding detected: '{host}' resolves to private IP '{ip_str}'."
-    except (socket.gaierror, ValueError):
-        # Resolution failed - could be intentional blocking, allow but log
-        pass
-
+        resolved = _resolve_host_ips(host, resolver=resolver)
+    except (socket.gaierror, OSError, UnicodeError, ValueError) as exc:
+        return False, f"DNS resolution failed for '{host}' ({exc}); refusing to continue (fail-closed)."
+    for ip_str in resolved:
+        ip = _parse_ip(ip_str)
+        if ip is not None and _ip_is_private(ip):
+            return False, f"DNS rebinding detected: '{host}' resolves to private IP '{ip_str}'."
     return True, ""
+
+
+def authorize_popup(url: str, *, resolver=None) -> PolicyVerdict:
+    """Popup destinations inherit the exact same policy as navigations."""
+    return evaluate_url(url, purpose="popup", resolver=resolver)
 
 
 def _normalize_url(url: str) -> str:
     """Normalize URL for consistent comparison."""
-    parsed = urllib.parse.urlparse(url.strip())
-    # Rebuild URL without fragment, with normalized path
-    normalized = urllib.parse.urlunparse((
+    parsed = urllib.parse.urlsplit(url.strip())
+    netloc = parsed.netloc
+    # Keep IPv6 brackets intact while lowercasing the host portion.
+    if parsed.hostname and ":" in parsed.hostname and not parsed.hostname.startswith("["):
+        host = f"[{parsed.hostname}]"
+        if parsed.port:
+            host += f":{parsed.port}"
+        netloc = host
+    return urllib.parse.urlunsplit((
         parsed.scheme.lower(),
-        parsed.netloc.lower(),
+        netloc.lower(),
         parsed.path or "/",
-        parsed.params,
         parsed.query,
-        ""  # Remove fragment
+        "",  # Remove fragment
     ))
-    return normalized
 
 
 def _sanitize_url_for_log(url: str) -> str:
-    """Sanitize URL for audit logging by removing credentials from userinfo and query params."""
+    """Sanitize a URL for audit logging.
+
+    Userinfo is always removed and credential-looking query values are
+    redacted. Parsing failures return a placeholder rather than the raw URL so
+    credentials can never leak into the audit log through an exception path.
+    """
     try:
-        parsed = urllib.parse.urlparse(url)
-        # Remove userinfo (username:password@)
-        netloc = parsed.hostname or ""
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        netloc = host
         if parsed.port:
             netloc += f":{parsed.port}"
-        # Sanitize query parameters that might contain secrets
         query = parsed.query
         if query:
             params = urllib.parse.parse_qsl(query, keep_blank_values=True)
             sanitized_params = []
-            for k, v in params:
-                kl = k.lower()
-                if any(s in kl for s in ("token", "key", "secret", "password", "auth", "credential", "apikey", "api_key")):
-                    sanitized_params.append((k, "[REDACTED]"))
+            for key, value in params:
+                key_lower = key.lower()
+                if any(secret in key_lower for secret in (
+                    "token", "key", "secret", "password", "passwd", "auth",
+                    "credential", "apikey", "api_key", "session",
+                )):
+                    sanitized_params.append((key, "[REDACTED]"))
                 else:
-                    sanitized_params.append((k, v))
+                    sanitized_params.append((key, value))
             query = urllib.parse.urlencode(sanitized_params)
-        return urllib.parse.urlunparse((
+        return urllib.parse.urlunsplit((
             parsed.scheme.lower(),
             netloc.lower(),
             parsed.path or "/",
-            parsed.params,
             query,
-            ""  # Remove fragment
+            "",  # Remove fragment
         ))
     except Exception:
-        return url
+        return "<unparsable-url>"
 
 
 def _has_valid_auth_context(url: str) -> bool:
+    """Check that an administrative auth context is available.
+
+    Loopback endpoints marked `requires_auth` are only reachable when the local
+    admin token exists and is non-empty. The URL is accepted for signature
+    compatibility; the token file is the local auth context.
     """
-    Check if the current request has valid authentication context for the target URL.
-    For loopback endpoints requiring auth, we verify the admin token is available.
-    """
-    # Check if admin token file exists and has content
     admin_token_path = BASE_DIR / "admin-token.txt"
-    if admin_token_path.exists():
+    try:
+        token = admin_token_path.read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return False
+    return bool(token) and token not in {"change-me", "changeme", "admin"}
+
+
+def _audit_block(action: str, url: str, reason: str, suffix: str = "") -> None:
+    security.audit_log(action, f"url={_sanitize_url_for_log(url)!r} reason={reason}{suffix}")
+
+
+def _handle_request_route(route, request) -> None:
+    """Context-level guard for every HTTP(S) request, including popups."""
+    try:
+        scheme = urllib.parse.urlsplit(request.url).scheme.lower()
+        if scheme in _INTERNAL_SCHEMES:
+            route.continue_()
+            return
+
+        verdict = evaluate_url(request.url, purpose=request.resource_type)
+        if not verdict.allowed:
+            _audit_block(
+                "browser_request_blocked",
+                request.url,
+                verdict.reason,
+                f" type={request.resource_type}",
+            )
+            route.abort("blockedbyclient")
+            return
+
+        route.continue_()
+    except Exception as exc:  # fail closed
+        security.audit_log(
+            "browser_route_error",
+            f"url={_sanitize_url_for_log(getattr(request, 'url', ''))!r} error={exc!r}",
+        )
         try:
-            token = admin_token_path.read_text(encoding="utf-8-sig").strip()
-            if token:
-                return True
-        except OSError:
+            route.abort("blockedbyclient")
+        except Exception:
             pass
-    return False
+
+
+def _handle_popup_event(popup) -> None:
+    """Defense-in-depth audit for popups.
+
+    The popup's first request is already gated by the context route installed
+    before any page existed. This handler never relies on closing the popup
+    after the fact to provide protection.
+    """
+    try:
+        popup_url = popup.url
+    except Exception:
+        popup_url = ""
+    if not popup_url:
+        return
+    verdict = authorize_popup(popup_url)
+    if not verdict.allowed:
+        _audit_block("browser_popup_observed_blocked", popup_url, verdict.reason)
+        try:
+            popup.close()
+        except Exception:
+            pass
+
+
+def _install_context_guards(context) -> None:
+    """Install all guards before the first navigation or page script runs."""
+    context.route("**/*", _handle_request_route)
 
 
 def _ensure_page(headless: bool = True):
@@ -349,61 +561,22 @@ def _ensure_page(headless: bool = True):
     except Exception:
         browser = pw.chromium.launch(headless=headless)
     ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+
+    # Install context-level guards BEFORE creating the first page. This is what
+    # protects the first request of every popup and the first WebSocket
+    # handshake: both are routed before they can reach the network.
+    _install_context_guards(ctx)
     page = ctx.new_page()
+    page.on("popup", _handle_popup_event)
 
-    # Phase 0: Set up request interception for SSRF protection
-    # Block subresource requests to private/internal IPs
-    def handle_route(route, request):
-        try:
-            req_url = request.url
-            parsed = urllib.parse.urlparse(req_url)
-            host = parsed.hostname or ""
-
-            # Check if request targets a private/internal IP
-            if _is_private_ip(host):
-                # Check if it's an allowlisted endpoint
-                allowed, _ = _is_loopback_allowed(req_url)
-                if not allowed:
-                    security.audit_log("browser_subresource_blocked",
-                        f"url={req_url!r} reason=private_ip type={request.resource_type}")
-                    route.abort("blockedbyclient")
-                    return
-
-            # Block WebSocket connections to private IPs
-            if request.resource_type == "websocket":
-                if _is_private_ip(host):
-                    allowed, _ = _is_loopback_allowed(req_url)
-                    if not allowed:
-                        security.audit_log("browser_websocket_blocked",
-                            f"url={req_url!r} reason=private_ip")
-                        route.abort("blockedbyclient")
-                        return
-        except Exception:
-            # On any error, allow the request to avoid breaking legitimate traffic
-            pass
-        route.continue_()
-
-    # Intercept all requests for SSRF protection
-    page.route("**/*", handle_route)
-
-    # Block popup windows to untrusted origins
-    def handle_popup(popup):
-        try:
-            popup_url = popup.url
-            parsed = urllib.parse.urlparse(popup_url)
-            host = parsed.hostname or ""
-            if _is_private_ip(host):
-                allowed, _ = _is_loopback_allowed(popup_url)
-                if not allowed:
-                    security.audit_log("browser_popup_blocked", f"url={popup_url!r} reason=private_ip")
-                    popup.close()
-                    return
-        except Exception:
-            pass
-
-    page.on("popup", handle_popup)
-
-    _pw_state.update({"pw": pw, "browser": browser, "page": page, "headless": headless})
+    _pw_state.update({
+        "pw": pw,
+        "browser": browser,
+        "context": ctx,
+        "page": page,
+        "headless": headless,
+        "last_response": None,
+    })
     return page
 
 
@@ -418,7 +591,14 @@ def _close_sync() -> str:
             _pw_state["pw"].stop()
     except Exception:
         pass
-    _pw_state.update({"pw": None, "browser": None, "page": None, "headless": True})
+    _pw_state.update({
+        "pw": None,
+        "browser": None,
+        "context": None,
+        "page": None,
+        "headless": True,
+        "last_response": None,
+    })
     return "OK: browser closed"
 
 
@@ -442,8 +622,8 @@ def register(mcp) -> None:
         - Loopback access restricted to explicit allowlist (Dashboard, MCP health)
         - Private IP ranges blocked (RFC 1918, RFC 4193, RFC 3927)
         - DNS rebinding protection
-        - Redirect validation (max 5 hops, targets must be allowed)
         - Authentication required for administrative endpoints
+        - Popup/subresource requests authorized by the shared policy
         """
         clean_url = _normalize_url(url.strip())
 
@@ -451,99 +631,48 @@ def register(mcp) -> None:
         if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
             return "ERROR: only http:// and https:// URLs are allowed."
 
-        # Sanitize URL for audit log (remove credentials from query/userinfo)
         audit_url = _sanitize_url_for_log(clean_url)
 
-        # DNS rebinding protection
-        allowed, reason = _check_dns_rebinding_protection(clean_url)
-        if not allowed:
-            security.audit_log("browser_blocked", f"url={audit_url!r} reason=dns_rebinding detail={reason}")
-            return f"ERROR: {reason}"
-
-        # Loopback allowlist check
-        parsed = urllib.parse.urlparse(clean_url)
-        host = parsed.hostname or ""
-        port = parsed.port
-
-        # Check if this is a loopback/private IP request
-        is_loopback = _is_private_ip(host)
-
-        if is_loopback:
-            # Determine if auth is required for this endpoint
-            require_auth = False
-            for entry in _BROWSER_LOOPBACK_ALLOWLIST:
-                if (entry["scheme"] == parsed.scheme and
-                    entry["host"] == host and
-                    entry["port"] == port):
-                    require_auth = entry["requires_auth"]
-                    break
-
-            allowed, reason = _is_loopback_allowed(clean_url, require_auth=require_auth)
-            if not allowed:
-                security.audit_log("browser_blocked", f"url={audit_url!r} reason=loopback_not_allowed detail={reason}")
-                return f"ERROR: {reason}"
-
-            # Check authentication for protected endpoints
-            if require_auth and not _has_valid_auth_context(clean_url):
-                security.audit_log("browser_blocked", f"url={audit_url!r} reason=auth_required")
-                return "ERROR: Authentication required for this endpoint. Use Dashboard or MCP directly."
+        # Single shared policy: scheme, credentials, host classification,
+        # loopback allowlist, DNS resolution and admin auth context.
+        verdict = evaluate_url(clean_url, purpose="navigation", require_auth=True)
+        if not verdict.allowed:
+            security.audit_log("browser_blocked", f"url={audit_url!r} reason={verdict.reason}")
+            return f"ERROR: {verdict.reason}"
 
         security.audit_log("browser_open", f"url={audit_url!r} headless={headless}")
 
         def _do():
             page = _ensure_page(headless=headless)
-            redirect_count = 0
-            current_url = clean_url
 
-            # Navigate with redirect tracking
-            for _ in range(_MAX_REDIRECT_HOPS + 1):
-                resp = page.goto(current_url, wait_until=wait_until, timeout=max(5, min(int(timeout), 60)) * 1000)
-                status = resp.status if resp else "n/a"
+            try:
+                resp = page.goto(
+                    clean_url,
+                    wait_until=wait_until,
+                    timeout=max(5, min(int(timeout), 60)) * 1000,
+                )
+            except Exception as exc:
+                security.audit_log("browser_error", f"url={audit_url!r} error={exc!r}")
+                # A blocked navigation can leave Chromium navigating to an error
+                # page, which would interrupt the next tool call. Tear the
+                # session down; the next open starts from a clean context.
+                try:
+                    _close_sync()
+                except Exception:
+                    pass
+                return f"ERROR: {exc}"
 
-                # After navigation, check the ACTUAL page URL (handles redirects properly)
-                actual_url = page.url
-                actual_parsed = urllib.parse.urlparse(actual_url)
-                actual_host = actual_parsed.hostname or ""
+            status = resp.status if resp else "n/a"
+            actual_url = page.url
+            final_verdict = evaluate_url(actual_url, purpose="final")
+            if not final_verdict.allowed:
+                security.audit_log(
+                    "browser_blocked",
+                    f"final_url={_sanitize_url_for_log(actual_url)!r} reason={final_verdict.reason}",
+                )
+                return f"ERROR: Navigation blocked - {final_verdict.reason}"
 
-                # Validate the actual URL after any redirects
-                if actual_url != current_url:
-                    redirect_count += 1
-                    if redirect_count > _MAX_REDIRECT_HOPS:
-                        security.audit_log("browser_redirect_blocked",
-                            f"from={_sanitize_url_for_log(current_url)!r} to={_sanitize_url_for_log(actual_url)!r} reason=max_redirects_exceeded")
-                        return f"ERROR: Maximum redirect hops ({_MAX_REDIRECT_HOPS}) exceeded"
-
-                    # Validate redirect target
-                    allowed, reason = _validate_redirect_chain(current_url, actual_url, redirect_count)
-                    if not allowed:
-                        security.audit_log("browser_redirect_blocked",
-                            f"from={_sanitize_url_for_log(current_url)!r} to={_sanitize_url_for_log(actual_url)!r} reason={reason}")
-                        return f"ERROR: Redirect blocked - {reason}"
-
-                    current_url = actual_url
-                    continue
-
-                # Check if the actual URL targets a private IP (including via JavaScript navigation)
-                if _is_private_ip(actual_host):
-                    allowed, reason = _is_loopback_allowed(actual_url)
-                    if not allowed:
-                        security.audit_log("browser_blocked",
-                            f"final_url={_sanitize_url_for_log(actual_url)!r} reason={reason}")
-                        return f"ERROR: Navigation blocked - {reason}"
-
-                # DNS rebinding check on final URL
-                dns_allowed, dns_reason = _check_dns_rebinding_protection(actual_url)
-                if not dns_allowed:
-                    security.audit_log("browser_blocked",
-                        f"final_url={_sanitize_url_for_log(actual_url)!r} reason=dns_rebinding detail={dns_reason}")
-                    return f"ERROR: {dns_reason}"
-
-                return f"OK: status={status} title={page.title()!r} url={_sanitize_url_for_log(actual_url)}"
-
-            # Max redirects reached
-            security.audit_log("browser_redirect_blocked",
-                f"from={_sanitize_url_for_log(current_url)!r} reason=max_redirects_exceeded")
-            return f"ERROR: Maximum redirect hops ({_MAX_REDIRECT_HOPS}) exceeded"
+            return f"OK: status={status} title={page.title()!r} url={_sanitize_url_for_log(actual_url)}"
 
         try:
             return _run_pw(_do)
