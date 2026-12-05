@@ -539,8 +539,20 @@ def check_access_scope(tool_name: str, arguments: dict[str, Any]) -> tuple[bool,
 # ---------------------------------------------------------------------------
 
 
-def _norm_path(p: str | Path) -> Path:
-    return Path(os.path.normpath(str(Path(p).expanduser().resolve(strict=False))))
+def _norm_path(p: str | Path, *, resolve: bool = True) -> Path:
+    """
+    Normalize a path.
+
+    Args:
+        p: The path to normalize.
+        resolve: If True, resolve symlinks/junctions. If False, only normalize
+                 the path without following symlinks (use for symlink detection).
+    """
+    path = Path(p).expanduser()
+    normalized = Path(os.path.normpath(str(path)))
+    if resolve:
+        return normalized.resolve(strict=False)
+    return normalized
 
 
 def _is_within(target: Path, parent: Path) -> bool:
@@ -559,14 +571,14 @@ def _resolve_final_path(raw: str | Path) -> tuple[Path, bool]:
     Returns (resolved_path, is_suspicious) where is_suspicious indicates the path
     traverses a reparse point or symlink that could be an escape attempt.
     """
-    target = _norm_path(raw)
+    # First normalize WITHOUT resolving symlinks to detect them
+    target = _norm_path(raw, resolve=False)
     with _PATH_CACHE_LOCK:
         cached = _PATH_RESOLUTION_CACHE.get(str(target))
         if cached:
             return cached
 
-    # On Windows, resolve() follows symlinks and junctions.
-    # We also check for NTFS alternate data streams (ADS) like "file.txt:stream"
+    # Now resolve to find the final target
     try:
         resolved = target.resolve(strict=False)
     except (OSError, RuntimeError):
@@ -625,7 +637,7 @@ def _check_canonical_runtime_protection(target: Path, tool_name: str) -> tuple[b
 def _check_global_secret_patterns(target: Path, tool_name: str) -> tuple[bool, str]:
     """Layer 2: Block access to global secret file patterns anywhere on filesystem."""
     name = target.name
-    
+
     # Check against pre-compiled regex patterns (case-insensitive)
     for pattern in _SECRET_PATTERNS_RELATIVE:
         if pattern.search(name):
@@ -1086,7 +1098,7 @@ def _sanitize_args_for_queue(arguments: dict[str, Any]) -> dict[str, Any]:
 def request_approval(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, str]:
     """
     Two-phase approval with 8-second synchronous cap.
-    
+
     Phase 0 changes:
     - Max 8-second synchronous wait (configurable, default 8s)
     - Returns structured pending ticket on timeout (no orphan execution)
@@ -1098,11 +1110,11 @@ def request_approval(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, s
     timeout_sec = min(8, max(3, int(sec.get("approval_timeout_seconds", 8))))  # 3-8s, default 8s (hard cap)
     approval_id = f"apr_{int(time.time())}_{secrets.token_hex(4)}"
     now = time.time()
-    
+
     # Canonical arguments for ticket binding (sorted, JSON-serialized)
     canon_args = _canonicalize_args(arguments)
     args_hash = hashlib.sha256(canon_args.encode("utf-8")).hexdigest()[:16]
-    
+
     impact = build_impact_preview(tool_name, arguments)
     safe_impact = sanitize_output(impact)
 

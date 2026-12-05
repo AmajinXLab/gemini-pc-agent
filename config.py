@@ -161,8 +161,13 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
         tunnel["mode"] = "tailscale"
 
     scope = cfg.setdefault("security", {}).setdefault("access_scope", {})
-    if scope.get("mode") not in ("full", "project", "app", "combined"):
-        scope["mode"] = "full"
+    mode = scope.get("mode")
+    if mode not in ("full", "project", "app", "combined"):
+        # Fail-closed: invalid mode defaults to most restrictive (project)
+        scope["mode"] = "project"
+        if mode is not None:
+            # Log warning for invalid mode (in production this would go to audit log)
+            pass
 
     return cfg
 

@@ -61,6 +61,8 @@ _TASK_HMAC_KEY_ID: str | None = None
 _TASK_HMAC_KEY_FILE = BASE / "logs" / "task-integrity.key"
 _TASKS_LOCK = threading.RLock()
 _KEY_ROTATION_LOCK = threading.RLock()
+# For cross-process key rotation detection
+_KEY_FILE_MTIME: float | None = None
 
 
 def _load_or_create_integrity_key() -> tuple[bytes, str]:
@@ -69,15 +71,30 @@ def _load_or_create_integrity_key() -> tuple[bytes, str]:
 
     Returns (key, key_id).
     Key is stored in a protected file with restricted permissions.
+    Automatically detects cross-process key rotation by checking file mtime.
     """
-    global _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
+    global _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID, _KEY_FILE_MTIME
 
-    if _TASK_HMAC_KEY is not None and _TASK_HMAC_KEY_ID is not None:
+    # Check if key file has been modified externally (cross-process rotation)
+    current_mtime = None
+    if _TASK_HMAC_KEY_FILE.exists():
+        try:
+            current_mtime = _TASK_HMAC_KEY_FILE.stat().st_mtime
+        except OSError:
+            pass
+
+    if (_TASK_HMAC_KEY is not None and _TASK_HMAC_KEY_ID is not None
+            and _KEY_FILE_MTIME is not None
+            and current_mtime is not None
+            and current_mtime <= _KEY_FILE_MTIME):
         return _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
 
     with _KEY_ROTATION_LOCK:
         # Double-check after acquiring lock
-        if _TASK_HMAC_KEY is not None and _TASK_HMAC_KEY_ID is not None:
+        if (_TASK_HMAC_KEY is not None and _TASK_HMAC_KEY_ID is not None
+                and _KEY_FILE_MTIME is not None
+                and current_mtime is not None
+                and current_mtime <= _KEY_FILE_MTIME):
             return _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
 
         # Try to load existing key
@@ -94,6 +111,7 @@ def _load_or_create_integrity_key() -> tuple[bytes, str]:
                     if len(key) == 32:  # 256-bit key
                         _TASK_HMAC_KEY = key
                         _TASK_HMAC_KEY_ID = key_id
+                        _KEY_FILE_MTIME = current_mtime
                         log(f"Loaded task integrity key (id={key_id}, created={created_at})")
                         return _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
             except (OSError, ValueError, KeyError) as exc:
@@ -123,6 +141,7 @@ def _load_or_create_integrity_key() -> tuple[bytes, str]:
 
         _TASK_HMAC_KEY = new_key
         _TASK_HMAC_KEY_ID = new_key_id
+        _KEY_FILE_MTIME = _TASK_HMAC_KEY_FILE.stat().st_mtime
         log(f"Generated new task integrity key (id={new_key_id})")
         return new_key, new_key_id
 
@@ -141,10 +160,11 @@ def _get_task_hmac_key_id() -> str:
 
 def _invalidate_integrity_key() -> None:
     """Invalidate the current integrity key (e.g., on admin token rotation)."""
-    global _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
+    global _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID, _KEY_FILE_MTIME
     with _KEY_ROTATION_LOCK:
         _TASK_HMAC_KEY = None
         _TASK_HMAC_KEY_ID = None
+        _KEY_FILE_MTIME = None
         # Remove the key file
         if _TASK_HMAC_KEY_FILE.exists():
             try:
