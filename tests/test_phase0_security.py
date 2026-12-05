@@ -256,16 +256,19 @@ async def run_phase0_checks() -> int:
             # === CRITERION 6: Memory & Vault Confinement ===
             print("\n=== Criterion 6: Memory & Vault Confinement ===")
             # Memory path cannot overlap BASE_DIR (which is the temp dir in isolated env)
-            # Create a memory file inside the temp dir (which is BASE_DIR)
-            (tdp / "memory.md").write_text("test")
-            ok, msg = security.check_path_access(str(tdp / "memory.md"), tool_name="memory_write", config_data={
-                "features": {"memory_file": "memory.md"}
+            # Use env["root"] which is the main temp dir that security.BASE_DIR is patched to
+            test_root = env["root"]
+
+            # Create a memory file inside BASE_DIR (test_root)
+            mem_file_inside = test_root / "memory.md"
+            mem_file_inside.write_text("test")
+            ok, msg = security.check_path_access(str(mem_file_inside), tool_name="memory_write", config_data={
+                "features": {"memory_file": str(mem_file_inside)}
             })
             check("AC6: Memory file inside BASE_DIR blocked", not ok, f"got ok={ok} msg={msg}")
 
             # Memory file outside BASE_DIR should work (if not under dangerous path)
-            # Skip if temp dir itself is under dangerous segment (e.g., AppData on Windows)
-            outside_mem = tdp.parent / "outside_memory.md"
+            outside_mem = test_root.parent / "outside_memory.md"
             outside_mem.write_text("test")
             ok, msg = security.check_path_access(str(outside_mem), tool_name="memory_write", config_data={
                 "features": {"memory_file": str(outside_mem)}
@@ -284,7 +287,7 @@ async def run_phase0_checks() -> int:
             outside_mem.unlink(missing_ok=True)
 
             # Vault cannot overlap BASE_DIR
-            vault_inside = tdp / "vault"
+            vault_inside = test_root / "vault"
             vault_inside.mkdir()
             ok, msg = security.check_path_access("note.md", tool_name="obsidian_read", config_data={
                 "features": {"obsidian_vault_dir": str(vault_inside)}
@@ -292,7 +295,7 @@ async def run_phase0_checks() -> int:
             check("AC6: Vault inside BASE_DIR blocked", not ok, f"got ok={ok} msg={msg}")
 
             # Vault outside BASE_DIR should work
-            vault_outside = tdp.parent / "vault_outside"
+            vault_outside = test_root.parent / "vault_outside"
             vault_outside.mkdir()
             ok, msg = security.check_path_access("note.md", tool_name="obsidian_read", config_data={
                 "features": {"obsidian_vault_dir": str(vault_outside)}
