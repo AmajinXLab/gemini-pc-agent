@@ -34,3 +34,6 @@ admin-totp.txt
 
 # Local design source files
 *.figcraft
+
+# Runtime integrity key (generated at runtime)
+logs/task-integrity.key
