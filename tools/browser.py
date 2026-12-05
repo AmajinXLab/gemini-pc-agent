@@ -18,16 +18,18 @@ import atexit
 import ipaddress
 import re
 import socket
+import ssl
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, Optional
 
 from mcp.server.fastmcp import Image
 from mcp.types import ToolAnnotations
 
 import security
+from tools.egress_proxy import EgressProxy, _read_block, _MAX_HEADER_BYTES
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SHOTS_DIR = BASE_DIR / "shots"
@@ -37,6 +39,36 @@ RW = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=Fa
 
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="playwright-worker")
 _pw_state: dict[str, Any] = {"pw": None, "browser": None, "page": None, "headless": True}
+
+# Phase 1: Local egress proxy (DNS rebinding TOCTOU closure).
+# Single outbound enforcement point for Chromium and the Node HTTP stack.
+# Started lazily on first browser use; stopped when the browser closes.
+_egress_proxy: Optional[EgressProxy] = None
+_EGRESS_PROXY_HOST = "127.0.0.1"
+
+
+def _ensure_egress_proxy() -> str:
+    """Start (or return) the local egress proxy and its HTTP proxy URL."""
+    global _egress_proxy
+    if _egress_proxy is None:
+        _egress_proxy = EgressProxy()
+        _egress_proxy.start()
+    port = _egress_proxy.port
+    if port is None:
+        raise RuntimeError("egress proxy failed to allocate a port")
+    return f"http://{_EGRESS_PROXY_HOST}:{port}"
+
+
+def _stop_egress_proxy() -> None:
+    """Stop the local egress proxy (fail-safe, never raises)."""
+    global _egress_proxy
+    proxy = _egress_proxy
+    _egress_proxy = None
+    if proxy is not None:
+        try:
+            proxy.stop()
+        except Exception:
+            pass
 
 # Phase 0: Browser Security Configuration
 # =====================================================================
@@ -499,6 +531,88 @@ def _audit_block(action: str, url: str, reason: str, suffix: str = "") -> None:
     security.audit_log(action, f"url={_sanitize_url_for_log(url)!r} reason={reason}{suffix}")
 
 
+def _fetch_via_proxy(
+    method: str,
+    url: str,
+    data: bytes | None = None,
+    *,
+    timeout_ms: int = 30000,
+) -> tuple[int, dict[str, str], bytes]:
+    """Perform an HTTP(S) request through the local egress proxy.
+
+    Routes the Node HTTP stack through the same egress proxy as Chromium, so
+    DNS validation and IP pinning apply to every outbound connection (not just
+    the browser). Returns (status, headers, body). Raises on any proxy or
+    upstream failure (fail-closed).
+    """
+    _ensure_egress_proxy()  # ensures the proxy is running
+    parsed = urllib.parse.urlsplit(url)
+    scheme = (parsed.scheme or "http").lower()
+    host = parsed.hostname
+    if not host:
+        raise ValueError("URL has no host")
+    port = parsed.port or (443 if scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path += "?" + parsed.query
+
+    timeout = timeout_ms / 1000.0
+    proxy_port = _egress_proxy.port
+    if proxy_port is None:
+        raise RuntimeError("egress proxy has no port")
+    sock = socket.create_connection((_EGRESS_PROXY_HOST, proxy_port), timeout=timeout)
+    sock.settimeout(timeout)
+    try:
+        if scheme == "https":
+            # TLS tunnel through the proxy (CONNECT). End-to-end certificate
+            # validation is preserved: the proxy only tunnels raw bytes.
+            sock.sendall(
+                f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode()
+            )
+            connect_resp = _read_block(sock, timeout, _MAX_HEADER_BYTES)
+            connect_line = connect_resp.split(b"\r\n", 1)[0].decode("utf-8", "replace")
+            if not connect_line.startswith("HTTP/1.1 200") and not connect_line.startswith("HTTP/1.0 200"):
+                raise RuntimeError(f"CONNECT failed: {connect_line!r}")
+            ctx = ssl.create_default_context()
+            sock = ctx.wrap_socket(sock, server_hostname=host)
+            sock.settimeout(timeout)
+            request_target = path  # origin-form over a TLS tunnel
+        else:
+            request_target = url  # absolute-form for a forward proxy
+
+        request = (
+            f"{method} {request_target} HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            f"Connection: close\r\n"
+        )
+        if data:
+            request += f"Content-Length: {len(data)}\r\n"
+        request += "\r\n"
+        sock.sendall(request.encode("utf-8", "replace") + (data or b""))
+
+        head = _read_block(sock, timeout, _MAX_HEADER_BYTES)
+        head_text = head.decode("utf-8", "replace")
+        head_lines = head_text.split("\r\n")
+        status_line = head_lines[0] if head_lines else ""
+        status = int(status_line.split()[1]) if len(status_line.split()) > 1 else 0
+        headers: dict[str, str] = {}
+        sep = head.find(b"\r\n\r\n")
+        body = head[sep + 4:] if sep != -1 else b""
+        if sep != -1:
+            for line in head_text.split("\r\n")[1:]:
+                if line == "":
+                    break
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    headers[k.strip()] = v.strip()
+        return status, headers, body
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
 def _resolve_chain(
     context,
     url: str,
@@ -519,29 +633,16 @@ def _resolve_chain(
         if not verdict.allowed:
             raise _NavigationBlocked(verdict.reason)
         try:
-            if method in ("GET", "HEAD") and not post_data:
-                response = context.request.get(
-                    current,
-                    max_redirects=0,
-                    fail_on_status_code=False,
-                    timeout=30000,
-                )
-            else:
-                response = context.request.fetch(
-                    current,
-                    method=method,
-                    data=post_data,
-                    max_redirects=0,
-                    fail_on_status_code=False,
-                    timeout=30000,
-                )
+            status, headers, _body = _fetch_via_proxy(
+                method, current, post_data or b"", timeout_ms=30000
+            )
         except Exception as exc:
             raise _NavigationBlocked(f"preflight request failed: {exc}")
 
-        if response.status not in _REDIRECT_STATUSES:
+        if status not in _REDIRECT_STATUSES:
             return current, chain
 
-        location = response.headers.get("location")
+        location = headers.get("location")
         if not location:
             raise _NavigationBlocked("redirect response without Location header")
         target = urllib.parse.urljoin(current, location)
@@ -554,7 +655,7 @@ def _resolve_chain(
             raise _NavigationBlocked(f"Redirect blocked - {target_verdict.reason}")
         security.audit_log(
             "browser_redirect_allowed",
-            f"from={_sanitize_url_for_log(current)!r} to={_sanitize_url_for_log(target)!r} status={response.status}",
+            f"from={_sanitize_url_for_log(current)!r} to={_sanitize_url_for_log(target)!r} status={status}",
         )
         chain.append(target)
         current = target
@@ -578,22 +679,21 @@ def _serve_document_fetch(route, request) -> None:
             return
 
         try:
-            if hop == 0:
-                response = route.fetch(max_redirects=0)
-            else:
-                response = route.fetch(url=url, method=method, post_data=post_data or b"", max_redirects=0)
+            status, headers, body = _fetch_via_proxy(
+                method, url, post_data or b"", timeout_ms=30000
+            )
         except Exception as exc:
             security.audit_log("browser_route_error", f"url={_sanitize_url_for_log(url)!r} error={exc!r}")
             _pw_state["navigation_error"] = f"navigation request failed: {exc}"
             route.abort("blockedbyclient")
             return
 
-        if response.status not in _REDIRECT_STATUSES:
+        if status not in _REDIRECT_STATUSES:
             _pw_state["navigation_error"] = None
-            route.fulfill(response=response)
+            route.fulfill(status=status, headers=headers, body=body)
             return
 
-        location = response.headers.get("location")
+        location = headers.get("location")
         if not location:
             _audit_block("browser_redirect_blocked", url, "redirect response without Location header")
             _pw_state["navigation_error"] = "redirect response without Location header"
@@ -611,7 +711,7 @@ def _serve_document_fetch(route, request) -> None:
             route.abort("blockedbyclient")
             return
 
-        if response.status in (301, 302, 303) and method not in ("GET", "HEAD"):
+        if status in (301, 302, 303) and method not in ("GET", "HEAD"):
             method, post_data = "GET", None
         url = target
 
@@ -786,11 +886,14 @@ def _ensure_page(headless: bool = True):
             return _pw_state["page"]
         _close_sync()
 
+    proxy_server = _ensure_egress_proxy()
     pw = sync_playwright().start()
     try:
-        browser = pw.chromium.launch(channel="chrome", headless=headless)
+        browser = pw.chromium.launch(
+            channel="chrome", headless=headless, proxy={"server": proxy_server}
+        )
     except Exception:
-        browser = pw.chromium.launch(headless=headless)
+        browser = pw.chromium.launch(headless=headless, proxy={"server": proxy_server})
     ctx = browser.new_context(viewport={"width": 1280, "height": 800})
 
     # Install context-level guards BEFORE creating the first page. This is what
@@ -823,6 +926,9 @@ def _close_sync() -> str:
             _pw_state["pw"].stop()
     except Exception:
         pass
+    # Stop the egress proxy only after the browser (its client) has shut down,
+    # so no in-flight proxied connection is torn down prematurely.
+    _stop_egress_proxy()
     _pw_state.update({
         "pw": None,
         "browser": None,

@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import struct
 import tempfile
 import threading
@@ -565,11 +566,47 @@ def _is_within(target: Path, parent: Path) -> bool:
     return t_str.startswith(p_str)
 
 
+def _iter_path_prefixes(path: Path):
+    """Yield every absolute prefix of `path`, from the root down to the full path.
+
+    Used to inspect each path component for symlinks/junctions without following
+    them, so a reparse point hidden in a parent directory cannot be missed.
+    """
+    abs_path = path if path.is_absolute() else Path.cwd() / path
+    parts = abs_path.parts
+    if not parts:
+        return
+    # parts[0] is the drive root on Windows (e.g. "C:\\") or "/" on POSIX.
+    current = Path(parts[0])
+    yield current
+    for part in parts[1:]:
+        current = current / part
+        yield current
+
+
+def _is_reparse_point(st) -> bool:
+    """True if a stat result describes a symlink, junction, or reparse point."""
+    try:
+        if stat.S_ISLNK(st.st_mode):
+            return True
+    except Exception:
+        pass
+    # Windows exposes junctions/mount points as reparse points in file attributes;
+    # stat.S_ISLNK alone does not always report them as links.
+    try:
+        if getattr(st, "st_file_attributes", 0) & 0x00000400:  # FILE_ATTRIBUTE_REPARSE_POINT
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _resolve_final_path(raw: str | Path) -> tuple[Path, bool]:
     """
     Resolve path to its final target, detecting symlinks, junctions, and NTFS reparse points.
     Returns (resolved_path, is_suspicious) where is_suspicious indicates the path
-    traverses a reparse point or symlink that could be an escape attempt.
+    traverses a reparse point or symlink that could be an escape attempt, including
+    broken symlinks whose target cannot be verified.
     """
     # First normalize WITHOUT resolving symlinks to detect them
     target = _norm_path(raw, resolve=False)
@@ -578,14 +615,40 @@ def _resolve_final_path(raw: str | Path) -> tuple[Path, bool]:
         if cached:
             return cached
 
+    is_suspicious = False
+
+    # Walk every path component and inspect it with lstat (no symlink following).
+    # This catches symlinks/junctions hidden in parent directories (nested escapes)
+    # and broken reparse points whose target does not exist.
+    try:
+        for prefix in _iter_path_prefixes(target):
+            try:
+                st = os.lstat(prefix)
+            except FileNotFoundError:
+                # Remaining suffix does not exist yet: stop walking.
+                break
+            except OSError:
+                # Cannot stat a component: fail closed.
+                is_suspicious = True
+                break
+            if _is_reparse_point(st):
+                is_suspicious = True
+                # A reparse point whose target cannot be reached is broken: deny.
+                try:
+                    os.stat(prefix)  # follows symlinks/junctions
+                except OSError:
+                    is_suspicious = True
+    except Exception:
+        is_suspicious = True
+
     # Now resolve to find the final target
     try:
         resolved = target.resolve(strict=False)
     except (OSError, RuntimeError):
         resolved = target
+        is_suspicious = True
 
-    # Check if resolution changed the path (symlink/junction traversed)
-    is_suspicious = False
+    # Check if resolution changed the path (symlink/junction traversed anywhere)
     try:
         if os.path.normcase(str(resolved)) != os.path.normcase(str(target)):
             is_suspicious = True
@@ -607,6 +670,28 @@ def _resolve_final_path(raw: str | Path) -> tuple[Path, bool]:
                 _PATH_RESOLUTION_CACHE[k] = v
 
     return resolved, is_suspicious
+
+
+def _allowed_projects_from_config(config_data: dict[str, Any] | None = None) -> list[Path]:
+    """Return the configured allowed_projects as resolved absolute Paths.
+
+    Only `config_data` is consulted (no silent cfg.load() fallback) so that a
+    missing/empty scope fails closed: with no allowed projects, every symlink,
+    junction, and ADS is blocked by check_path_access.
+    """
+    projects: list[Path] = []
+    if config_data:
+        scope = (config_data.get("security", {}) or {}).get("access_scope", {}) or {}
+        for p in (scope.get("allowed_projects") or []):
+            if not p:
+                continue
+            try:
+                projects.append(Path(p).resolve())
+            except (OSError, ValueError):
+                # A configured project that cannot be resolved is ignored rather
+                # than silently widening the attack surface.
+                continue
+    return projects
 
 
 def _check_canonical_runtime_protection(target: Path, tool_name: str) -> tuple[bool, str]:
@@ -785,6 +870,32 @@ def check_path_access(raw_path: str, *, tool_name: str = "file", config_data: di
     if not raw_path or not str(raw_path).strip():
         return False, "ERROR: empty path is not allowed."
 
+    # ---- Layer 3a: symlink/junction/ADS on the RAW path, before any resolution ----
+    # Inspect the raw/unresolved path first so symlink information is not destroyed
+    # by Path.resolve() before we can detect an escape attempt.
+    allowed_projects = _allowed_projects_from_config(config_data)
+    raw_path_obj = Path(raw_path).expanduser()
+    resolved_raw, is_suspicious_raw = _resolve_final_path(raw_path_obj)
+
+    if is_suspicious_raw:
+        # Broken / unreachable reparse point: fail closed before any further checks.
+        try:
+            raw_path_obj.resolve(strict=True)
+        except (OSError, RuntimeError):
+            audit_log("path_blocked", f"tool={tool_name} reason=broken_reparse path={raw_path}")
+            return False, "ERROR: Access denied — path traverses a broken symlink or unreachable junction."
+        # Reachable symlink/junction: its final target must live within allowed projects.
+        if allowed_projects:
+            resolved_path = Path(resolved_raw).resolve()
+            is_allowed = any(_is_within(resolved_path, proj) or resolved_path == proj for proj in allowed_projects)
+            if not is_allowed:
+                audit_log("path_blocked", f"tool={tool_name} reason=escape_attempt path={raw_path} resolved={resolved_raw}")
+                return False, "ERROR: Access denied — path resolution traverses a symlink, junction, or alternate data stream to outside allowed paths."
+        else:
+            # No allowed projects configured: block every symlink/junction/ADS for safety.
+            audit_log("path_blocked", f"tool={tool_name} reason=escape_attempt path={raw_path}")
+            return False, "ERROR: Access denied — path resolution traverses a symlink, junction, or alternate data stream."
+
     target = _norm_path(raw_path)
 
     # Determine if this is a destructive operation (for Layer 3 bidirectional checks)
@@ -801,7 +912,8 @@ def check_path_access(raw_path: str, *, tool_name: str = "file", config_data: di
     if not ok:
         return False, msg
 
-    # Layer 3: Bidirectional containment (symlink/junction/ADS + parent containment + raw path traversal)
+    # Layer 3: Bidirectional containment (parent containment + raw path traversal).
+    # Symlink/junction/ADS escape detection was already performed above on the raw path.
     ok, msg = _check_bidirectional_containment(target, tool_name, is_destructive, raw_path)
     if not ok:
         return False, msg

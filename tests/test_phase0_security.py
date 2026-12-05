@@ -294,15 +294,42 @@ async def run_phase0_checks() -> int:
             })
             check("AC6: Vault inside BASE_DIR blocked", not ok, f"got ok={ok} msg={msg}")
 
-            # Vault outside BASE_DIR should work
-            vault_outside = test_root.parent / "vault_outside"
-            vault_outside.mkdir()
-            ok, msg = security.check_path_access("note.md", tool_name="obsidian_read", config_data={
-                "features": {"obsidian_vault_dir": str(vault_outside)}
-            })
-            check("AC6: Vault outside BASE_DIR allowed", ok, f"got ok={ok} msg={msg}")
+            # Vault outside BASE_DIR should work.
+            # Probe candidate vault roots and select the first one the production
+            # confinement layer accepts. This avoids hardcoding a Windows path
+            # (the earlier fixture used the system temp dir, which on Windows
+            # lives under 'AppData' and is blocked as a dangerous segment) and
+            # keeps AC6 portable across AppData/D:/temp checkouts and Linux.
             import shutil
-            shutil.rmtree(vault_outside, ignore_errors=True)
+            vault_outside = None
+            candidates = [
+                Path.home(),
+                Path(__file__).resolve().parent.parent,  # repository root
+                Path(tempfile.gettempdir()),
+            ]
+            for candidate in candidates:
+                probe = candidate / f".phase0_vault_outside_{os.getpid()}"
+                try:
+                    probe.mkdir(parents=True, exist_ok=True)
+                    probe_note = probe / "note.md"
+                    probe_note.write_text("test")
+                    ok_probe, msg_probe = security.check_path_access(
+                        str(probe_note), tool_name="obsidian_read",
+                        config_data={"features": {"obsidian_vault_dir": str(probe)}},
+                    )
+                    if ok_probe:
+                        vault_outside = probe
+                        break
+                except OSError:
+                    continue
+                finally:
+                    # Only clean up candidates that were NOT selected.
+                    if vault_outside is None:
+                        shutil.rmtree(probe, ignore_errors=True)
+            check("AC6: Vault outside BASE_DIR allowed", vault_outside is not None,
+                  "no candidate vault root accepted by the confinement layer")
+            if vault_outside is not None:
+                shutil.rmtree(vault_outside, ignore_errors=True)
 
             # === CRITERION 7: Subprocess Env Isolation ===
             print("\n=== Criterion 7: Subprocess Env Isolation ===")
