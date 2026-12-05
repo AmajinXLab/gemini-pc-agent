@@ -7,12 +7,9 @@ bundled Chromium. Only http:// and https:// URLs are permitted.
 
 Phase 0 Security Hardening:
 - Strict loopback allowlist for Dashboard/MCP self-access only
+- Redirect validation for all navigation types
 - DNS rebinding protection and private IP blocking
 - Authentication context enforcement for administrative endpoints
-- One shared policy (`evaluate_url`) for every destination
-- Context-level request guard installed before the first navigation, so the
-  first request of every popup is authorized before it reaches the network
-- WebSocket destinations authorized before any handshake is forwarded
 """
 
 from __future__ import annotations
@@ -490,8 +487,178 @@ def _has_valid_auth_context(url: str) -> bool:
     return bool(token) and token not in {"change-me", "changeme", "admin"}
 
 
+class _NavigationBlocked(Exception):
+    """Raised when the shared policy denies a navigation hop."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _audit_block(action: str, url: str, reason: str, suffix: str = "") -> None:
     security.audit_log(action, f"url={_sanitize_url_for_log(url)!r} reason={reason}{suffix}")
+
+
+def _resolve_chain(
+    context,
+    url: str,
+    *,
+    method: str = "GET",
+    post_data: bytes | None = None,
+) -> tuple[str, list[str]]:
+    """Resolve and validate a redirect chain without the browser following it.
+
+    Every hop is authorized before it is requested. The final URL is returned
+    together with the chain. Any failure raises `_NavigationBlocked`
+    (fail-closed).
+    """
+    current = url
+    chain = [url]
+    for _ in range(_MAX_REDIRECT_HOPS + 1):
+        verdict = evaluate_url(current, purpose="navigation", require_auth=True)
+        if not verdict.allowed:
+            raise _NavigationBlocked(verdict.reason)
+        try:
+            if method in ("GET", "HEAD") and not post_data:
+                response = context.request.get(
+                    current,
+                    max_redirects=0,
+                    fail_on_status_code=False,
+                    timeout=30000,
+                )
+            else:
+                response = context.request.fetch(
+                    current,
+                    method=method,
+                    data=post_data,
+                    max_redirects=0,
+                    fail_on_status_code=False,
+                    timeout=30000,
+                )
+        except Exception as exc:
+            raise _NavigationBlocked(f"preflight request failed: {exc}")
+
+        if response.status not in _REDIRECT_STATUSES:
+            return current, chain
+
+        location = response.headers.get("location")
+        if not location:
+            raise _NavigationBlocked("redirect response without Location header")
+        target = urllib.parse.urljoin(current, location)
+        target_verdict = evaluate_url(target, purpose="redirect", require_auth=True)
+        if not target_verdict.allowed:
+            security.audit_log(
+                "browser_redirect_blocked",
+                f"from={_sanitize_url_for_log(current)!r} to={_sanitize_url_for_log(target)!r} reason={target_verdict.reason}",
+            )
+            raise _NavigationBlocked(f"Redirect blocked - {target_verdict.reason}")
+        security.audit_log(
+            "browser_redirect_allowed",
+            f"from={_sanitize_url_for_log(current)!r} to={_sanitize_url_for_log(target)!r} status={response.status}",
+        )
+        chain.append(target)
+        current = target
+        method, post_data = "GET", None
+
+    raise _NavigationBlocked(f"Maximum redirect hops ({_MAX_REDIRECT_HOPS}) exceeded")
+
+
+def _serve_document_fetch(route, request) -> None:
+    """Fallback for non-GET documents: fetch manually and validate every hop."""
+    url = request.url
+    method = request.method
+    post_data = request.post_data_buffer
+
+    for hop in range(_MAX_REDIRECT_HOPS + 1):
+        verdict = evaluate_url(url, purpose="document", require_auth=True)
+        if not verdict.allowed:
+            _audit_block("browser_request_blocked" if hop == 0 else "browser_redirect_blocked", url, verdict.reason)
+            _pw_state["navigation_error"] = verdict.reason
+            route.abort("blockedbyclient")
+            return
+
+        try:
+            if hop == 0:
+                response = route.fetch(max_redirects=0)
+            else:
+                response = route.fetch(url=url, method=method, post_data=post_data or b"", max_redirects=0)
+        except Exception as exc:
+            security.audit_log("browser_route_error", f"url={_sanitize_url_for_log(url)!r} error={exc!r}")
+            _pw_state["navigation_error"] = f"navigation request failed: {exc}"
+            route.abort("blockedbyclient")
+            return
+
+        if response.status not in _REDIRECT_STATUSES:
+            _pw_state["navigation_error"] = None
+            route.fulfill(response=response)
+            return
+
+        location = response.headers.get("location")
+        if not location:
+            _audit_block("browser_redirect_blocked", url, "redirect response without Location header")
+            _pw_state["navigation_error"] = "redirect response without Location header"
+            route.abort("blockedbyclient")
+            return
+
+        target = urllib.parse.urljoin(url, location)
+        target_verdict = evaluate_url(target, purpose="redirect", require_auth=True)
+        if not target_verdict.allowed:
+            security.audit_log(
+                "browser_redirect_blocked",
+                f"from={_sanitize_url_for_log(url)!r} to={_sanitize_url_for_log(target)!r} reason={target_verdict.reason}",
+            )
+            _pw_state["navigation_error"] = f"Redirect blocked - {target_verdict.reason}"
+            route.abort("blockedbyclient")
+            return
+
+        if response.status in (301, 302, 303) and method not in ("GET", "HEAD"):
+            method, post_data = "GET", None
+        url = target
+
+    security.audit_log("browser_redirect_blocked", f"url={_sanitize_url_for_log(url)!r} reason=max_redirects_exceeded")
+    _pw_state["navigation_error"] = f"Maximum redirect hops ({_MAX_REDIRECT_HOPS}) exceeded"
+    route.abort("blockedbyclient")
+
+
+def _serve_document_route(route, request) -> None:
+    """Gate a document request, resolving redirects before the browser follows.
+
+    For GET/HEAD the chain is preflighted with the API request context; the
+    browser receives either the real response (`continue_`) or an explicit 302
+    to the already-validated final URL. It never receives a redirect it is
+    allowed to follow without validation. Non-GET documents fall back to a
+    manual fetch/fulfill chain.
+    """
+    if request.method not in ("GET", "HEAD"):
+        _serve_document_fetch(route, request)
+        return
+
+    context = _pw_state.get("context")
+    if context is None:
+        route.abort("blockedbyclient")
+        return
+
+    try:
+        final_url, chain = _resolve_chain(context, request.url)
+    except _NavigationBlocked as exc:
+        _pw_state["navigation_error"] = exc.reason
+        _audit_block("browser_request_blocked", request.url, exc.reason)
+        route.abort("blockedbyclient")
+        return
+
+    _pw_state["navigation_error"] = None
+    if final_url != request.url:
+        security.audit_log(
+            "browser_redirect_chain",
+            f"hops={len(chain) - 1} from={_sanitize_url_for_log(request.url)!r} final={_sanitize_url_for_log(final_url)!r}",
+        )
+        # Hand the browser an explicit redirect to the validated destination so
+        # the final document is a real response (WebSocket/local-network
+        # semantics preserved).
+        route.fulfill(status=302, headers={"Location": final_url}, body=b"")
+        return
+
+    route.continue_()
 
 
 def _handle_request_route(route, request) -> None:
@@ -516,6 +683,10 @@ def _handle_request_route(route, request) -> None:
                 f" type={request.resource_type}",
             )
             route.abort("blockedbyclient")
+            return
+
+        if request.resource_type == "document":
+            _serve_document_route(route, request)
             return
 
         route.continue_()
@@ -636,6 +807,7 @@ def _ensure_page(headless: bool = True):
         "page": page,
         "headless": headless,
         "last_response": None,
+        "navigation_error": None,
     })
     return page
 
@@ -682,9 +854,8 @@ def register(mcp) -> None:
         - Loopback access restricted to explicit allowlist (Dashboard, MCP health)
         - Private IP ranges blocked (RFC 1918, RFC 4193, RFC 3927)
         - DNS rebinding protection
+        - Redirect validation (max 5 hops, targets must be allowed)
         - Authentication required for administrative endpoints
-        - Popup/subresource requests authorized by the shared policy
-        - WebSocket destinations authorized before the handshake
         """
         clean_url = _normalize_url(url.strip())
 
@@ -705,6 +876,7 @@ def register(mcp) -> None:
 
         def _do():
             page = _ensure_page(headless=headless)
+            _pw_state["navigation_error"] = None
 
             try:
                 resp = page.goto(
@@ -713,6 +885,7 @@ def register(mcp) -> None:
                     timeout=max(5, min(int(timeout), 60)) * 1000,
                 )
             except Exception as exc:
+                reason = _pw_state.get("navigation_error")
                 security.audit_log("browser_error", f"url={audit_url!r} error={exc!r}")
                 # A blocked navigation can leave Chromium navigating to an error
                 # page, which would interrupt the next tool call. Tear the
@@ -721,7 +894,7 @@ def register(mcp) -> None:
                     _close_sync()
                 except Exception:
                     pass
-                return f"ERROR: {exc}"
+                return f"ERROR: {reason or exc}"
 
             status = resp.status if resp else "n/a"
             actual_url = page.url
