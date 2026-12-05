@@ -119,6 +119,17 @@ class PolicyFastMCP(FastMCP):
             pass
         return [t for t in tools if security.effective_policy(t.name) != "deny"]
 
+    async def list_resources(self):
+        """List resources, filtered by security policy."""
+        resources = await super().list_resources()
+        # Filter resources based on read_only and access scope
+        allowed = []
+        for r in resources:
+            ok, _ = _check_resource_access(str(r.uri))
+            if ok:
+                allowed.append(r)
+        return allowed
+
     async def call_tool(self, name: str, arguments: dict[str, Any]):
         args = arguments or {}
 
@@ -341,6 +352,7 @@ def run_command(
             cwd=workdir,
             capture_output=True,
             timeout=timeout,
+            env=pos.filter_subprocess_env(),
             **pos.subprocess_popen_kwargs(no_window=True),
         )
     except subprocess.TimeoutExpired as exc:
@@ -1072,7 +1084,7 @@ def _check_resource_access(resource_uri: str, tool_name: str = "resource") -> tu
     # Check active security policy
     c = cfg.load()
     active_profile = str(c.get("security", {}).get("active_profile", "") or "")
-    
+
     # Read-only profile blocks sensitive resources
     if active_profile == "read_only":
         sensitive_resources = {
@@ -1083,7 +1095,7 @@ def _check_resource_access(resource_uri: str, tool_name: str = "resource") -> tu
         if resource_uri in sensitive_resources:
             security.audit_log("resource_blocked", f"uri={resource_uri} reason=read_only_mode")
             return False, f"ERROR: Resource '{resource_uri}' is blocked in read_only mode."
-    
+
     # Access Scope enforcement for resources
     scope = security.get_access_scope()
     mode = scope["mode"]
@@ -1095,7 +1107,7 @@ def _check_resource_access(resource_uri: str, tool_name: str = "resource") -> tu
         if not ok:
             security.audit_log("resource_blocked", f"uri={resource_uri} reason=access_scope mode={mode}")
             return False, f"ERROR: Resource access blocked by Access Scope ({mode})."
-    
+
     return True, ""
 
 

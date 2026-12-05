@@ -39,6 +39,41 @@ _LAST_LINUX_CPU_TIMES: tuple[int, int] | None = None
 # Environment, Python venv, display, and shell helpers
 # ---------------------------------------------------------------------------
 
+# Safe environment variables that subprocesses may inherit (no secrets)
+_SAFE_ENV_VARS = {
+    "PATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "PYTHONPATH",
+    "NODE_PATH",
+    "PYTHONIOENCODING",
+}
+
+
+def filter_subprocess_env(explicit_env: dict[str, str] | None = None) -> dict[str, str]:
+    """
+    Return a safe environment for subprocess execution.
+
+    Only allows a predefined safe list of environment variables from os.environ,
+    plus any explicit environment variables passed in (which come from config, not secrets).
+    This prevents leaking secrets like GEMINI_AGENT_TOKEN to child processes.
+    """
+    filtered = {}
+    for k, v in os.environ.items():
+        if k in _SAFE_ENV_VARS:
+            filtered[k] = v
+    # Add explicit env from config (not inherited secrets)
+    if explicit_env:
+        for k, v in explicit_env.items():
+            filtered[str(k)] = str(v)
+    return filtered
+
 
 def venv_python(base_dir: Path, *, windowed: bool = False) -> Path:
     """Return the project's isolated .venv Python executable if present."""
@@ -104,8 +139,9 @@ def detect_display_env() -> dict[str, str]:
 
 
 def gui_env() -> dict[str, str]:
-    """Return a copy of os.environ populated with detected X11/Wayland vars."""
-    env = os.environ.copy()
+    """Return a safe environment for GUI applications with detected X11/Wayland vars."""
+    # Start with filtered safe environment
+    env = filter_subprocess_env()
     if IS_WINDOWS:
         return env
     info = detect_display_env()

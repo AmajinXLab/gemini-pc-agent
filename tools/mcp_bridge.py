@@ -16,7 +16,6 @@ Phase 0 changes:
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import time
 from contextlib import asynccontextmanager
@@ -29,6 +28,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 from mcp.types import Tool as MCPTool
 
+import platform_os as pos
 import security
 import tool_registry as tr
 
@@ -40,22 +40,6 @@ _CACHE_TTL_SEC = 45.0
 _cache_mtime: float = -1.0
 _cache_ts: float = 0.0
 _cached_tools: list[MCPTool] = []
-
-# Safe environment variables that external MCP servers may inherit
-_SAFE_ENV_VARS = {
-    "PATH",
-    "SYSTEMROOT",
-    "WINDIR",
-    "TEMP",
-    "TMP",
-    "USERPROFILE",
-    "HOME",
-    "LANG",
-    "LC_ALL",
-    "PYTHONPATH",
-    "NODE_PATH",
-    "PYTHONIOENCODING",
-}
 
 
 def sanitize_server_id(raw: str) -> str:
@@ -75,18 +59,6 @@ def save_servers(servers: list[dict[str, Any]]) -> None:
     security._write_json_atomic(MCP_SERVERS_FILE, {"servers": servers})
     _cache_mtime = -1.0
     _cache_ts = 0.0
-
-
-def _filter_env(env: dict[str, str]) -> dict[str, str]:
-    """Filter environment to safe allowlist + explicit server env (no secrets)."""
-    filtered = {}
-    for k, v in os.environ.items():
-        if k in _SAFE_ENV_VARS:
-            filtered[k] = v
-    # Add explicit server env (these are from config, not inherited secrets)
-    for k, v in (env or {}).items():
-        filtered[str(k)] = str(v)
-    return filtered
 
 
 def validate_server_entry(entry: dict[str, Any]) -> tuple[bool, dict[str, Any] | str]:
@@ -133,7 +105,7 @@ def validate_server_entry(entry: dict[str, Any]) -> tuple[bool, dict[str, Any] |
 async def _open_session(server_cfg: dict[str, Any]):
     transport = server_cfg.get("transport", "stdio")
     if transport == "stdio":
-        merged_env = _filter_env(server_cfg.get("env"))
+        merged_env = pos.filter_subprocess_env(server_cfg.get("env"))
         params = StdioServerParameters(
             command=str(server_cfg["command"]),
             args=[str(a) for a in (server_cfg.get("args") or [])],

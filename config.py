@@ -170,7 +170,7 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
 def _migrate_v1_to_v2(raw: dict[str, Any], source_path: Path | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """
     Phase 0: Migrate v1 config to v2 with conservative defaults.
-    
+
     Returns (migrated_config, migration_report)
     migration_report contains:
         - backup_path: path to pre-migration backup
@@ -187,7 +187,7 @@ def _migrate_v1_to_v2(raw: dict[str, Any], source_path: Path | None = None) -> t
         "requires_consent": False,
         "warnings": [],
     }
-    
+
     # Create pre-migration backup
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     src = source_path or CONFIG_FILE
@@ -198,19 +198,42 @@ def _migrate_v1_to_v2(raw: dict[str, Any], source_path: Path | None = None) -> t
             report["backup_path"] = str(backup_path)
     except OSError:
         report["warnings"].append("Failed to create pre-migration backup")
-    
-    # Deep merge with v2 defaults (additive for lists)
-    merged = copy.deepcopy(DEFAULT_CONFIG)
-    
-    # Preserve existing values, add new defaults
-    def merge_dict(base: dict, override: dict, path: str = ""):
-        for key, val in override.items():
+
+    # Start with user's config as base
+    merged = copy.deepcopy(raw)
+
+    # Capture user's original denylists for report
+    user_path_denylist = list(merged.get("security", {}).get("path_denylist", []))
+    user_command_denylist = list(merged.get("security", {}).get("command_denylist_regex", []))
+
+    # Security settings that should get conservative v2 defaults (overwrite v1 values)
+    CONSERVATIVE_SECURITY_DEFAULTS = {
+        "default_policy": "deny",
+        "require_approval": True,
+        "access_scope": {
+            "mode": "project",
+            "allowed_projects": [],
+            "allowed_apps": [],
+            "restrict_global_gui": True,
+        },
+    }
+
+    # Apply v2 defaults for missing keys (additive for denylists)
+    # For security settings, apply conservative v2 defaults (overwrite v1 values)
+    def apply_defaults(base: dict, defaults: dict, path: str = ""):
+        for key, val in defaults.items():
             full_path = f"{path}.{key}" if path else key
             if key not in base:
                 base[key] = copy.deepcopy(val)
                 report["added_defaults"].append(full_path)
             elif isinstance(val, dict) and isinstance(base.get(key), dict):
-                merge_dict(base[key], val, full_path)
+                # For security section, apply conservative defaults for specific keys
+                if path == "security" and key in CONSERVATIVE_SECURITY_DEFAULTS:
+                    # These security settings should get conservative v2 defaults
+                    base[key] = copy.deepcopy(CONSERVATIVE_SECURITY_DEFAULTS[key])
+                    report["added_defaults"].append(full_path)
+                    continue
+                apply_defaults(base[key], val, full_path)
             elif isinstance(val, list) and isinstance(base.get(key), list):
                 # Additive merge for denylists
                 if key in ("path_denylist", "command_denylist_regex"):
@@ -219,11 +242,25 @@ def _migrate_v1_to_v2(raw: dict[str, Any], source_path: Path | None = None) -> t
                         if item not in existing:
                             base[key].append(item)
                             report["merged_denylists"][key].append(item)
-                # For other lists, preserve existing (don't overwrite)
-            # For scalars, preserve existing value (don't overwrite user config)
-    
-    merge_dict(merged, raw)
-    
+                # For other lists, preserve user's list (don't overwrite)
+            elif path == "security" and key in CONSERVATIVE_SECURITY_DEFAULTS:
+                # Scalar security settings that should get conservative defaults
+                base[key] = copy.deepcopy(CONSERVATIVE_SECURITY_DEFAULTS[key])
+                report["added_defaults"].append(full_path)
+            # For other scalars, preserve user's value (don't overwrite)
+
+    apply_defaults(merged, DEFAULT_CONFIG)
+
+    # Report user's original denylist items as part of the merged result
+    for item in user_path_denylist:
+        if item not in report["merged_denylists"]["path_denylist"]:
+            report["merged_denylists"]["path_denylist"].append(item)
+    for item in user_command_denylist:
+        if item not in report["merged_denylists"]["command_denylist_regex"]:
+            report["merged_denylists"]["command_denylist_regex"].append(item)
+
+    apply_defaults(merged, DEFAULT_CONFIG)
+
     # Remove derived configuration metadata (token_present, etc.)
     derived_keys = ["token_present"]
     for section in ("auth", "admin"):
@@ -232,39 +269,39 @@ def _migrate_v1_to_v2(raw: dict[str, Any], source_path: Path | None = None) -> t
                 if k in merged[section]:
                     del merged[section][k]
                     report["removed_derived"].append(f"{section}.{k}")
-    
+
     # Force version to v2
     merged["version"] = SCHEMA_VERSION
-    
+
     # Migration requires consent if it changes security posture
     report["requires_consent"] = True
-    
+
     return merged, report
 
 
 def _enter_safe_recovery_mode(error: Exception, source_path: Path | None = None) -> dict[str, Any]:
     """
     Phase 0: Safe Recovery Mode for corrupt config files.
-    
+
     Preserves corrupt config as .corrupt.<ts>, loads minimal fail-closed config.
     """
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     src = source_path or CONFIG_FILE
     corrupt_path = src.with_name(f"config.json.corrupt.{timestamp}")
-    
+
     try:
         if src.exists():
             shutil.copy2(src, corrupt_path)
     except OSError:
         pass
-    
+
     # Minimal fail-closed config: deny-by-default, no external access
     recovery_config = copy.deepcopy(DEFAULT_CONFIG)
     recovery_config["_recovery_mode"] = True
     recovery_config["_recovery_error"] = str(error)
     recovery_config["_recovery_corrupt_path"] = str(corrupt_path)
     recovery_config["_recovery_timestamp"] = datetime.now().isoformat()
-    
+
     # Override to maximum restriction
     recovery_config["security"]["default_policy"] = "deny"
     recovery_config["security"]["require_approval"] = True
@@ -274,7 +311,7 @@ def _enter_safe_recovery_mode(error: Exception, source_path: Path | None = None)
     recovery_config["security"]["tool_policy"] = {}
     recovery_config["tunnel"]["mode"] = "none"
     recovery_config["admin"]["enabled"] = False
-    
+
     return recovery_config
 
 
@@ -332,22 +369,48 @@ def load(path: Path = CONFIG_FILE, *, force: bool = False) -> dict[str, Any]:
         raw_version = raw.get("version", 1)
         if raw_version < SCHEMA_VERSION:
             global _last_migration_report
+            # Check if migration was explicitly declined
+            if raw.get("_migration_declined", False):
+                # Migration declined - keep v1 config as-is with minimal validation
+                merged = _validate(_deep_merge(DEFAULT_CONFIG, raw))
+                _cached_mtime = mtime
+                _cached_data = merged
+                return copy.deepcopy(merged)
+
             # Check if migration consent has been given
             migration_consent = raw.get("_migration_consent", False)
             if not migration_consent:
                 # Migration pending consent - store report but don't migrate yet
-                _, migration_report = _migrate_v1_to_v2(raw)
-                _last_migration_report = migration_report
-                # Return current config with migration pending flag
+                # Store original v1 config for later migration
+                if "_migration_original_v1" not in raw:
+                    raw["_migration_original_v1"] = copy.deepcopy(raw)
+                # Preserve user's v1 config with minimal validation (fail-closed for security)
                 merged = _validate(_deep_merge(DEFAULT_CONFIG, raw))
+                # Force fail-closed security settings while pending
+                merged["security"]["default_policy"] = "deny"
+                merged["security"]["require_approval"] = True
+                merged["security"]["access_scope"]["mode"] = "project"
+                merged["security"]["access_scope"]["allowed_projects"] = []
+                merged["security"]["access_scope"]["allowed_apps"] = []
                 merged["_migration_pending"] = True
+                _, migration_report = _migrate_v1_to_v2(raw.get("_migration_original_v1", raw))
+                _last_migration_report = migration_report
                 _cached_mtime = mtime
                 _cached_data = merged
                 return copy.deepcopy(merged)
             else:
-                # Consent given - perform migration
-                raw, migration_report = _migrate_v1_to_v2(raw, source_path=path)
+                # Consent given - perform migration using ORIGINAL v1 config and persist to disk
+                original_v1 = raw.get("_migration_original_v1", raw)
+                raw, migration_report = _migrate_v1_to_v2(original_v1, source_path=path)
                 _last_migration_report = migration_report
+                # Save migrated config to disk atomically
+                try:
+                    tmp = path.with_suffix(".json.tmp")
+                    tmp.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                    os.replace(tmp, path)
+                    mtime = path.stat().st_mtime
+                except OSError:
+                    pass
 
         merged = _validate(_deep_merge(DEFAULT_CONFIG, raw))
         _cached_mtime = mtime
@@ -364,8 +427,25 @@ def save(cfg: dict[str, Any], path: Path = CONFIG_FILE) -> dict[str, Any]:
         for section in ("auth", "admin"):
             if section in clean_cfg and isinstance(clean_cfg[section], dict):
                 clean_cfg[section].pop("token_present", None)
-        
-        validated = _validate(_deep_merge(DEFAULT_CONFIG, clean_cfg))
+
+        # Preserve user's list values for known sections during merge
+        # This prevents losing user-configured lists like allowed_projects during migration
+        def merge_preserving_lists(base: dict, override: dict) -> dict:
+            result = copy.deepcopy(base)
+            for key, val in override.items():
+                if key not in result:
+                    result[key] = copy.deepcopy(val)
+                elif isinstance(val, dict) and isinstance(result.get(key), dict):
+                    result[key] = merge_preserving_lists(result[key], val)
+                elif isinstance(val, list) and isinstance(result.get(key), list):
+                    # For lists in security/access_scope, preserve user's list
+                    # (only denylists are additive; allowlists/project lists are user-defined)
+                    result[key] = copy.deepcopy(val)
+                else:
+                    result[key] = copy.deepcopy(val)
+            return result
+
+        validated = _validate(merge_preserving_lists(DEFAULT_CONFIG, clean_cfg))
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(validated, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         os.replace(tmp, path)

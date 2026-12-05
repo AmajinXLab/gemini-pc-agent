@@ -66,20 +66,20 @@ _KEY_ROTATION_LOCK = threading.RLock()
 def _load_or_create_integrity_key() -> tuple[bytes, str]:
     """
     Load or create the dedicated task integrity key.
-    
+
     Returns (key, key_id).
     Key is stored in a protected file with restricted permissions.
     """
     global _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
-    
+
     if _TASK_HMAC_KEY is not None and _TASK_HMAC_KEY_ID is not None:
         return _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
-    
+
     with _KEY_ROTATION_LOCK:
         # Double-check after acquiring lock
         if _TASK_HMAC_KEY is not None and _TASK_HMAC_KEY_ID is not None:
             return _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
-        
+
         # Try to load existing key
         if _TASK_HMAC_KEY_FILE.exists():
             try:
@@ -87,7 +87,7 @@ def _load_or_create_integrity_key() -> tuple[bytes, str]:
                 key_b64 = key_data.get("key")
                 key_id = key_data.get("key_id")
                 created_at = key_data.get("created_at")
-                
+
                 if key_b64 and key_id:
                     import base64
                     key = base64.b64decode(key_b64)
@@ -98,19 +98,19 @@ def _load_or_create_integrity_key() -> tuple[bytes, str]:
                         return _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
             except (OSError, ValueError, KeyError) as exc:
                 log(f"Failed to load integrity key: {exc}; generating new key")
-        
+
         # Generate new key
         import base64
         import secrets
         new_key = secrets.token_bytes(32)
         new_key_id = f"tik_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(4)}"
-        
+
         key_data = {
             "key": base64.b64encode(new_key).decode("ascii"),
             "key_id": new_key_id,
             "created_at": datetime.now().isoformat(),
         }
-        
+
         # Write atomically with restricted permissions
         tmp = _TASK_HMAC_KEY_FILE.with_suffix(".tmp")
         tmp.parent.mkdir(parents=True, exist_ok=True)
@@ -120,7 +120,7 @@ def _load_or_create_integrity_key() -> tuple[bytes, str]:
         except Exception:
             pass
         os.replace(tmp, _TASK_HMAC_KEY_FILE)
-        
+
         _TASK_HMAC_KEY = new_key
         _TASK_HMAC_KEY_ID = new_key_id
         log(f"Generated new task integrity key (id={new_key_id})")
@@ -436,7 +436,7 @@ _RUNNING_TASK_IDS: set[str] = set()
 
 def _exec_scheduled_task(task: dict) -> None:
     """Execute scheduled task with full security pipeline (Phase 0 P0-08).
-    
+
     Enforces:
     - HMAC integrity verification on full task specification
     - Active security policy (read_only blocks execution)
@@ -451,7 +451,7 @@ def _exec_scheduled_task(task: dict) -> None:
     cmd = str(task.get("command", "")).strip()
     cwd = str(task.get("cwd") or BASE)
     task_name = str(task.get("name", tid))
-    
+
     if not cmd:
         _RUNNING_TASK_IDS.discard(tid)
         return
@@ -503,9 +503,7 @@ def _exec_scheduled_task(task: dict) -> None:
         Path(cwd).mkdir(parents=True, exist_ok=True)
 
     # Execute with subprocess env isolation (no inherited secrets)
-    safe_env = pos.gui_env() if not pos.IS_WINDOWS else {}
-    # Don't pass GEMINI_AGENT_TOKEN or other secrets to child process
-    safe_env.pop("GEMINI_AGENT_TOKEN", None)
+    safe_env = pos.filter_subprocess_env()
 
     rc = -1
     out_tail = ""
@@ -555,6 +553,136 @@ def _exec_scheduled_task(task: dict) -> None:
     # Audit log to actions.log
     security.audit_log("task_executed", f"id={tid} name={task_name} exit={rc} cwd={cwd}")
     log(f"scheduled task '{task_name}' finished (exit={rc})")
+    _RUNNING_TASK_IDS.discard(tid)
+
+
+def execute_task_with_security(task_spec: dict, *, skip_hmac: bool = False) -> tuple[int, str]:
+    """
+    Unified task execution with full security pipeline.
+
+    Used by both the scheduler and the Dashboard manual run.
+    Returns (exit_code, output_tail).
+
+    Args:
+        task_spec: Task specification dict with command, cwd, id, name, etc.
+        skip_hmac: If True, skip HMAC verification (for newly created tasks before persistence).
+                   Should be False for tasks loaded from tasks.json.
+
+    Raises:
+        ValueError: If any security check fails (HMAC, policy, denylist, path, scope, etc.)
+    """
+    tid = str(task_spec.get("id", ""))
+    cmd = str(task_spec.get("command", "")).strip()
+    cwd = str(task_spec.get("cwd") or BASE)
+    task_name = str(task_spec.get("name", tid))
+
+    if not cmd:
+        raise ValueError("Empty command")
+
+    # HMAC integrity verification (skip for newly created tasks)
+    if not skip_hmac and not _verify_task_hmac(task_spec):
+        security.audit_log("task_blocked", f"id={tid} name={task_name} reason=hmac_invalid")
+        log(f"task '{task_name}' blocked: HMAC verification failed")
+        raise ValueError("HMAC verification failed")
+
+    # Check active security policy (read_only blocks execution)
+    c = cfg.load()
+    active_profile = str(c.get("security", {}).get("active_profile", "") or "")
+    if active_profile == "read_only":
+        security.audit_log("task_blocked", f"id={tid} name={task_name} reason=read_only_mode")
+        log(f"task '{task_name}' blocked: read_only mode active")
+        raise ValueError("Execution blocked: read_only mode active")
+
+    # Command validation (denylist)
+    ok_cmd, reason_cmd = security.check_command(cmd)
+    if not ok_cmd:
+        security.audit_log("task_blocked", f"id={tid} name={task_name} reason=command_denied detail={reason_cmd}")
+        log(f"task '{task_name}' blocked: {reason_cmd}")
+        raise ValueError(reason_cmd)
+
+    # Working directory path security
+    ok_path, reason_path = security.check_path_access(cwd, tool_name="task_scheduler")
+    if not ok_path:
+        security.audit_log("task_blocked", f"id={tid} name={task_name} reason=path_denied cwd={cwd}")
+        log(f"task '{task_name}' blocked: {reason_path}")
+        raise ValueError(reason_path)
+
+    # Access Scope enforcement
+    scope_ok, scope_msg, _ = security.check_access_scope("run_command", {"command": cmd, "cwd": cwd})
+    if not scope_ok:
+        security.audit_log("task_blocked", f"id={tid} name={task_name} reason=access_scope cwd={cwd}")
+        log(f"task '{task_name}' blocked: {scope_msg}")
+        raise ValueError(scope_msg)
+
+    # Safe working directory default (outside BASE if not explicitly set)
+    if not task_spec.get("cwd"):
+        cwd = str(BASE / "tasks_workdir")
+        Path(cwd).mkdir(parents=True, exist_ok=True)
+
+    # Execute with subprocess env isolation (no inherited secrets)
+    safe_env = pos.filter_subprocess_env()
+
+    rc = -1
+    out_tail = ""
+    try:
+        argv, norm_sh = pos.build_shell_argv(cmd)
+        if pos.IS_WINDOWS and norm_sh == "powershell":
+            argv[-1] = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + argv[-1]
+        proc = subprocess.run(
+            argv,
+            cwd=cwd if Path(cwd).is_dir() else str(BASE),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            env=safe_env,
+            **pos.subprocess_popen_kwargs(no_window=True),
+        )
+        rc = proc.returncode
+        raw_output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        out_tail = security.sanitize_output(raw_output.strip()[-1000:])
+    except subprocess.TimeoutExpired:
+        rc = -2
+        out_tail = security.sanitize_output("ERROR: Task timed out after 300 seconds")
+    except Exception as exc:
+        rc = -1
+        out_tail = security.sanitize_output(f"ERROR: {exc}")
+
+    # Audit log to actions.log
+    security.audit_log("task_executed", f"id={tid} name={task_name} exit={rc} cwd={cwd}")
+    log(f"task '{task_name}' finished (exit={rc})")
+
+    return rc, out_tail
+
+
+def _exec_scheduled_task(task: dict) -> None:
+    """Execute scheduled task with full security pipeline (Phase 0 P0-08)."""
+    tid = str(task.get("id", ""))
+    try:
+        rc, out_tail = execute_task_with_security(task, skip_hmac=False)
+    except ValueError as exc:
+        _RUNNING_TASK_IDS.discard(tid)
+        return
+
+    # Update task record with race-free write
+    with _TASKS_LOCK:
+        try:
+            items = json.loads(TASKS_FILE.read_text(encoding="utf-8-sig")) if TASKS_FILE.exists() else []
+            if isinstance(items, list):
+                for it in items:
+                    if it.get("id") == tid:
+                        it["last_run_ts"] = time.time()
+                        it["last_run_at"] = datetime.now().isoformat(timespec="seconds")
+                        it["last_exit_code"] = rc
+                        it["last_output"] = out_tail
+                        break
+                tmp = TASKS_FILE.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                os.replace(tmp, TASKS_FILE)
+        except Exception:
+            pass
+
     _RUNNING_TASK_IDS.discard(tid)
 
 

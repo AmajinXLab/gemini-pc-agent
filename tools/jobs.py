@@ -96,6 +96,7 @@ def start_background_job(
         cwd=workdir,
         stdout=log_fh,
         stderr=subprocess.STDOUT,
+        env=pos.filter_subprocess_env(),
         **pos.subprocess_popen_kwargs(detached=True, no_window=True),
     )
 

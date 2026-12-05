@@ -53,6 +53,7 @@ import config as cfg
 import platform_os as pos
 import profiles as profiles_mod
 import security
+import watchdog
 from tools import jobs as jobs_mod
 from tools import mcp_bridge as mcp_bridge_mod
 
@@ -678,25 +679,26 @@ async def api_migration_consent(request: Request) -> JSONResponse:
     action = str(body.get("action", "")).strip().lower()
     if action not in ("accept", "decline"):
         return JSONResponse({"error": "action must be 'accept' or 'decline'"}, status_code=400)
-    
+
     c = cfg.load(force=True)
     if not c.get("_migration_pending", False):
         return JSONResponse({"error": "no pending migration"}, status_code=400)
-    
+
     if action == "decline":
-        # User declined - remove pending flag, keep v1 config
+        # User declined - set declined flag, remove pending flag, keep v1 config
+        c["_migration_declined"] = True
         c.pop("_migration_pending", None)
         cfg.save(c)
         _audit("migration_declined", "user declined v1->v2 migration")
         return JSONResponse({"ok": True, "action": "declined", "message": "Migration declined. Current v1 config preserved."})
-    
+
     # action == "accept"
     # Set consent flag to allow migration on next load
     c["_migration_consent"] = True
     c.pop("_migration_pending", None)
     cfg.save(c)
-    
-    # Force reload to trigger migration
+
+    # Force reload to trigger migration and persist to disk
     cfg.load(force=True)
     _audit("migration_accepted", "user accepted v1->v2 migration")
     return JSONResponse({"ok": True, "action": "accepted", "message": "Migration accepted. Config migrated to v2."})
@@ -822,6 +824,7 @@ async def api_tools_policy_put(request: Request) -> JSONResponse:
             # Preserve existing Access Scope restrictions (don't widen to full)
             sec["default_policy"] = "deny"
             sec["require_approval"] = False
+            sec["active_profile"] = "read_only"
             overrides = {
                 t["name"]: ("allow" if t["read_only"] else "deny")
                 for t in security.TOOL_CATALOG
@@ -1027,11 +1030,6 @@ async def api_templates_run(request: Request) -> JSONResponse:
     err = _require_auth(request, mutating=True)
     if err:
         return err
-    # Phase 0: Block manual runs in read_only mode
-    c = cfg.load()
-    active_profile = str(c.get("security", {}).get("active_profile", "") or "")
-    if active_profile == "read_only":
-        return JSONResponse({"error": "Manual runs blocked in read_only mode"}, status_code=403)
     tid = request.path_params.get("tpl_id", "")
     items = security._read_json_retry(TEMPLATES_FILE, [])
     tpl = next((i for i in (items if isinstance(items, list) else []) if i.get("id") == tid), None)
@@ -1047,8 +1045,20 @@ async def api_templates_run(request: Request) -> JSONResponse:
         if key not in params:
             return JSONResponse({"error": f"missing parameter: {key}"}, status_code=400)
         cmd = cmd.replace(f"{{{{{key}}}}}", str(params[key]))
+    # Execute through unified security pipeline (skip HMAC for non-persisted templates)
+    task_spec = {
+        "command": cmd,
+        "cwd": tpl.get("cwd") or str(BASE_DIR),
+        "id": f"tpl_{tid}",
+        "name": f"template:{tpl['name']}",
+    }
     try:
-        meta = jobs_mod.start_background_job(cmd, cwd=tpl.get("cwd"), label=f"tpl:{tpl['name']}")
+        rc, out_tail = await asyncio.to_thread(watchdog.execute_task_with_security, task_spec, skip_hmac=True)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "exit_code": rc, "output": out_tail})
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, "job": meta, "rendered_command": cmd})
@@ -1087,7 +1097,6 @@ async def api_totp_enable(request: Request) -> JSONResponse:
     cfg.set_value("admin.totp", True)
     # Rotate task integrity key on TOTP enable (credential rotation)
     try:
-        import watchdog
         watchdog._rotate_integrity_key()
     except Exception:
         pass
@@ -1103,7 +1112,6 @@ async def api_totp_disable(request: Request) -> JSONResponse:
     cfg.set_value("admin.totp", False)
     # Invalidate task integrity key on TOTP disable (credential rotation)
     try:
-        import watchdog
         watchdog._invalidate_integrity_key()
     except Exception:
         pass
@@ -1267,7 +1275,7 @@ async def api_tasks_post(request: Request) -> JSONResponse:
     items = security._read_json_retry(TASKS_FILE, [])
     if not isinstance(items, list):
         items = []
-    
+
     # Build task spec for HMAC
     task_spec = {
         "command": command,
@@ -1279,32 +1287,8 @@ async def api_tasks_post(request: Request) -> JSONResponse:
         "id": f"tsk_{int(time.time())}_{secrets.token_hex(3)}",
         "name": name,
     }
-    # Compute HMAC for integrity
-    import hashlib, hmac
-    admin_token_path = BASE_DIR / "admin-token.txt"
-    hmac_key = b""
-    if admin_token_path.exists():
-        token = admin_token_path.read_text(encoding="utf-8-sig").strip()
-        if token:
-            hmac_key = hashlib.sha256(token.encode("utf-8")).digest()
-    if not hmac_key:
-        mcp_token = os.environ.get("GEMINI_AGENT_TOKEN", "").strip()
-        if mcp_token:
-            hmac_key = hashlib.sha256(mcp_token.encode("utf-8")).digest()
-    if not hmac_key:
-        hmac_key = hashlib.sha256(b"gemini-pc-agent-task-integrity").digest()
-    
-    canon = json.dumps({
-        "command": task_spec["command"],
-        "cwd": task_spec["cwd"],
-        "schedule_type": task_spec["schedule_type"],
-        "interval_minutes": task_spec["interval_minutes"],
-        "daily_time": task_spec["daily_time"],
-        "enabled": task_spec["enabled"],
-        "id": task_spec["id"],
-        "name": task_spec["name"],
-    }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    task_spec["hmac"] = hmac.new(hmac_key, canon.encode("utf-8"), hashlib.sha256).hexdigest()
+    # Compute HMAC for integrity using watchdog's canonical function
+    task_spec["hmac"] = watchdog._compute_task_hmac(task_spec)
 
     entry = {
         **task_spec,
@@ -1339,23 +1323,19 @@ async def api_tasks_run(request: Request) -> JSONResponse:
     err = _require_auth(request, mutating=True)
     if err:
         return err
-    # Phase 0: Block manual runs in read_only mode
-    c = cfg.load()
-    active_profile = str(c.get("security", {}).get("active_profile", "") or "")
-    if active_profile == "read_only":
-        return JSONResponse({"error": "Manual runs blocked in read_only mode"}, status_code=403)
     tid = request.path_params.get("task_id", "")
     items = security._read_json_retry(TASKS_FILE, [])
     task = next((i for i in (items if isinstance(items, list) else []) if i.get("id") == tid), None)
     if not task:
         return JSONResponse({"error": "task not found"}, status_code=404)
     try:
-        meta = jobs_mod.start_background_job(
-            task["command"], cwd=task.get("cwd"), label=f"task:{task['name']}"
-        )
+        # Execute through unified security pipeline (verifies HMAC, policy, scope, etc.)
+        rc, out_tail = await asyncio.to_thread(watchdog.execute_task_with_security, task, skip_hmac=False)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    return JSONResponse({"ok": True, "job": meta})
+    return JSONResponse({"ok": True, "exit_code": rc, "output": out_tail})
 
 
 async def api_jobs_list(request: Request) -> JSONResponse:
@@ -1440,11 +1420,6 @@ async def api_commands_rerun(request: Request) -> JSONResponse:
     err = _require_auth(request, mutating=True)
     if err:
         return err
-    # Phase 0: Block manual runs in read_only mode
-    c = cfg.load()
-    active_profile = str(c.get("security", {}).get("active_profile", "") or "")
-    if active_profile == "read_only":
-        return JSONResponse({"error": "Manual runs blocked in read_only mode"}, status_code=403)
     try:
         body = await request.json()
     except Exception:
@@ -1456,10 +1431,20 @@ async def api_commands_rerun(request: Request) -> JSONResponse:
         return JSONResponse({"error": "command is required"}, status_code=400)
     if shell not in ("powershell", "cmd", "bash", "sh"):
         shell = pos.default_shell()
+    # Execute through unified security pipeline (skip HMAC for ad-hoc commands)
+    task_spec = {
+        "command": command,
+        "cwd": cwd or str(BASE_DIR),
+        "id": f"rerun_{int(time.time())}",
+        "name": f"rerun:{command[:45]}",
+    }
     try:
-        meta = jobs_mod.start_background_job(
-            command, shell=shell, cwd=cwd, label=f"rerun:{command[:45]}"
-        )
+        rc, out_tail = await asyncio.to_thread(watchdog.execute_task_with_security, task_spec, skip_hmac=True)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "exit_code": rc, "output": out_tail})
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, "job": meta})

@@ -68,3 +68,15 @@ jobs:
           assert ok4
           print("POSIX_CI_GUARDRAILS_OK")
           '
+
+      - name: Run Phase 0 security tests
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
+          "$VENV_PY" tests/test_phase0_security.py
+
+      - name: Run Phase 8 context tests
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
+          "$VENV_PY" tests/test_phase8_context.py

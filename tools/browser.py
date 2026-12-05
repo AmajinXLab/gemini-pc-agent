@@ -63,17 +63,36 @@ _BROWSER_LOOPBACK_ALLOWLIST: list[dict[str, Any]] = [
     },
 ]
 
-# Private IP ranges that must be blocked (RFC 1918, RFC 4193, RFC 3927, etc.)
+# Private IP ranges that must be blocked (RFC 1918, RFC 4193, RFC 3927, RFC 6598, RFC 6890, etc.)
 _PRIVATE_IP_NETWORKS: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = [
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("127.0.0.0/8"),      # Loopback (except allowlisted endpoints)
-    ipaddress.ip_network("169.254.0.0/16"),   # Link-local
-    ipaddress.ip_network("fc00::/7"),         # ULA (RFC 4193)
-    ipaddress.ip_network("fe80::/10"),        # Link-local IPv6
-    ipaddress.ip_network("::1/128"),          # IPv6 loopback
-    ipaddress.ip_network("::ffff:0:0/96"),    # IPv4-mapped IPv6
+    ipaddress.ip_network("0.0.0.0/8"),          # "This network" (RFC 6890)
+    ipaddress.ip_network("10.0.0.0/8"),         # Private (RFC 1918)
+    ipaddress.ip_network("100.64.0.0/10"),      # CGNAT / Shared Address Space (RFC 6598)
+    ipaddress.ip_network("127.0.0.0/8"),        # Loopback (except allowlisted endpoints)
+    ipaddress.ip_network("169.254.0.0/16"),     # Link-local (RFC 3927)
+    ipaddress.ip_network("172.16.0.0/12"),      # Private (RFC 1918)
+    ipaddress.ip_network("192.0.0.0/24"),       # IETF Protocol Assignments (RFC 6890)
+    ipaddress.ip_network("192.0.2.0/24"),       # TEST-NET-1 (RFC 5737)
+    ipaddress.ip_network("192.88.99.0/24"),     # 6to4 Relay Anycast (RFC 3068)
+    ipaddress.ip_network("192.168.0.0/16"),     # Private (RFC 1918)
+    ipaddress.ip_network("198.18.0.0/15"),      # Benchmark testing (RFC 2544)
+    ipaddress.ip_network("198.51.100.0/24"),    # TEST-NET-2 (RFC 5737)
+    ipaddress.ip_network("203.0.113.0/24"),     # TEST-NET-3 (RFC 5737)
+    ipaddress.ip_network("224.0.0.0/4"),        # Multicast (RFC 5771)
+    ipaddress.ip_network("240.0.0.0/4"),        # Reserved for future use (RFC 6890)
+    ipaddress.ip_network("255.255.255.255/32"), # Limited broadcast (RFC 6890)
+    ipaddress.ip_network("::/128"),             # Unspecified (RFC 4291)
+    ipaddress.ip_network("::1/128"),            # Loopback (except allowlisted endpoints)
+    ipaddress.ip_network("::ffff:0:0/96"),      # IPv4-mapped IPv6 (RFC 4291)
+    ipaddress.ip_network("64:ff9b::/96"),       # IPv4/IPv6 Translation (RFC 6052)
+    ipaddress.ip_network("100::/64"),           # Discard prefix (RFC 6666)
+    ipaddress.ip_network("2001::/32"),          # Teredo tunneling (RFC 4380)
+    ipaddress.ip_network("2001:10::/28"),       # ORCHID (RFC 4843)
+    ipaddress.ip_network("2001:20::/28"),       # ORCHIDv2 (RFC 7343)
+    ipaddress.ip_network("2001:db8::/32"),      # Documentation (RFC 3849)
+    ipaddress.ip_network("fc00::/7"),           # ULA (RFC 4193)
+    ipaddress.ip_network("fe80::/10"),          # Link-local IPv6 (RFC 4291)
+    ipaddress.ip_network("ff00::/8"),           # Multicast IPv6 (RFC 4291)
 ]
 
 # Maximum redirect hops allowed
@@ -96,8 +115,41 @@ _BLOCKED_HOST_PATTERNS = [
 _MAX_BROWSER_READ_CHARS = 50000
 
 
+def _normalize_host(host: str) -> str:
+    """Normalize various IP representations to standard form."""
+    host = host.strip()
+    # Handle IPv4 in decimal format (e.g., 2130706433 -> 127.0.0.1)
+    try:
+        if host.isdigit():
+            num = int(host)
+            if 0 <= num <= 0xFFFFFFFF:
+                return str(ipaddress.IPv4Address(num))
+    except (ValueError, OverflowError):
+        pass
+    # Handle IPv4 in hex format (e.g., 0x7F000001 -> 127.0.0.1)
+    try:
+        if host.lower().startswith(("0x", "0X")):
+            num = int(host, 16)
+            if 0 <= num <= 0xFFFFFFFF:
+                return str(ipaddress.IPv4Address(num))
+    except (ValueError, OverflowError):
+        pass
+    # Handle abbreviated IPv4 (e.g., 127.1 -> 127.0.0.1)
+    try:
+        parts = host.split(".")
+        if len(parts) < 4 and all(p.isdigit() for p in parts):
+            # Pad with zeros
+            padded = parts + ["0"] * (4 - len(parts))
+            return ".".join(padded[:4])
+    except Exception:
+        pass
+    return host
+
+
 def _is_private_ip(host: str) -> bool:
     """Check if a hostname resolves to a private IP address."""
+    # Normalize host first (handles decimal, hex, abbreviated IPs)
+    host = _normalize_host(host)
     try:
         # Try parsing as IP address first
         ip = ipaddress.ip_address(host)
@@ -122,28 +174,28 @@ def _is_loopback_allowed(url: str, require_auth: bool = False) -> tuple[bool, st
     Returns (allowed, reason_if_denied).
     """
     parsed = urllib.parse.urlparse(url)
-    
+
     # Check scheme
     if parsed.scheme not in _ALLOWED_SCHEMES:
         return False, f"Scheme '{parsed.scheme}' not allowed. Only http/https permitted."
-    
+
     host = parsed.hostname or ""
     port = parsed.port
     path = parsed.path or "/"
-    
+
     # Check blocked host patterns
     for pattern in _BLOCKED_HOST_PATTERNS:
         if re.match(pattern, host, re.IGNORECASE):
             return False, f"Host '{host}' matches blocked pattern '{pattern}'."
-    
+
     # Check if private IP
     if _is_private_ip(host):
         # Check if it matches an allowlisted endpoint
         for entry in _BROWSER_LOOPBACK_ALLOWLIST:
-            if (entry["scheme"] == parsed.scheme and 
-                entry["host"] == host and 
+            if (entry["scheme"] == parsed.scheme and
+                entry["host"] == host and
                 entry["port"] == port):
-                
+
                 # Check path allowlist
                 path_allowed = False
                 for allowed_path in entry["allowed_paths"]:
@@ -155,20 +207,20 @@ def _is_loopback_allowed(url: str, require_auth: bool = False) -> tuple[bool, st
                     elif path == allowed_path:
                         path_allowed = True
                         break
-                
+
                 if not path_allowed:
                     return False, f"Path '{path}' not allowed for {entry['description']}."
-                
+
                 # Check auth requirement
                 if entry["requires_auth"] and require_auth:
                     # The caller must ensure authentication context is present
                     # This is enforced by the caller (browser_open)
                     pass
-                
+
                 return True, ""
-        
+
         return False, f"Private IP/loopback '{host}:{port}' not in allowlist."
-    
+
     return True, ""
 
 
@@ -179,12 +231,12 @@ def _validate_redirect_chain(request_url: str, response_url: str, redirect_count
     """
     if redirect_count > _MAX_REDIRECT_HOPS:
         return False, f"Maximum redirect hops ({_MAX_REDIRECT_HOPS}) exceeded."
-    
+
     # Validate the target URL
     allowed, reason = _is_loopback_allowed(response_url)
     if not allowed:
         return False, f"Redirect to disallowed URL: {reason}"
-    
+
     return True, ""
 
 
@@ -196,14 +248,14 @@ def _check_dns_rebinding_protection(url: str) -> tuple[bool, str]:
     """
     parsed = urllib.parse.urlparse(url)
     host = parsed.hostname or ""
-    
+
     # Skip IP addresses
     try:
         ipaddress.ip_address(host)
         return True, ""
     except ValueError:
         pass
-    
+
     # Resolve hostname
     try:
         infos = socket.getaddrinfo(host, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
@@ -215,7 +267,7 @@ def _check_dns_rebinding_protection(url: str) -> tuple[bool, str]:
     except (socket.gaierror, ValueError):
         # Resolution failed - could be intentional blocking, allow but log
         pass
-    
+
     return True, ""
 
 
@@ -234,15 +286,53 @@ def _normalize_url(url: str) -> str:
     return normalized
 
 
+def _sanitize_url_for_log(url: str) -> str:
+    """Sanitize URL for audit logging by removing credentials from userinfo and query params."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        # Remove userinfo (username:password@)
+        netloc = parsed.hostname or ""
+        if parsed.port:
+            netloc += f":{parsed.port}"
+        # Sanitize query parameters that might contain secrets
+        query = parsed.query
+        if query:
+            params = urllib.parse.parse_qsl(query, keep_blank_values=True)
+            sanitized_params = []
+            for k, v in params:
+                kl = k.lower()
+                if any(s in kl for s in ("token", "key", "secret", "password", "auth", "credential", "apikey", "api_key")):
+                    sanitized_params.append((k, "[REDACTED]"))
+                else:
+                    sanitized_params.append((k, v))
+            query = urllib.parse.urlencode(sanitized_params)
+        return urllib.parse.urlunparse((
+            parsed.scheme.lower(),
+            netloc.lower(),
+            parsed.path or "/",
+            parsed.params,
+            query,
+            ""  # Remove fragment
+        ))
+    except Exception:
+        return url
+
+
 def _has_valid_auth_context(url: str) -> bool:
     """
     Check if the current request has valid authentication context for the target URL.
-    For loopback endpoints requiring auth, we verify the request carries
-    the appropriate authentication token.
+    For loopback endpoints requiring auth, we verify the admin token is available.
     """
-    # For now, we require that the caller explicitly passes auth context
-    # In practice, this would check for valid session/token
-    return True  # Placeholder - authentication is enforced at the MCP level
+    # Check if admin token file exists and has content
+    admin_token_path = BASE_DIR / "admin-token.txt"
+    if admin_token_path.exists():
+        try:
+            token = admin_token_path.read_text(encoding="utf-8-sig").strip()
+            if token:
+                return True
+        except OSError:
+            pass
+    return False
 
 
 def _ensure_page(headless: bool = True):
@@ -260,25 +350,59 @@ def _ensure_page(headless: bool = True):
         browser = pw.chromium.launch(headless=headless)
     ctx = browser.new_context(viewport={"width": 1280, "height": 800})
     page = ctx.new_page()
-    
-    # Phase 0: Set up request/response interception for redirect validation
-    def handle_request(request):
-        # Validate redirect targets
-        if request.is_navigation_request() and request.redirected_from:
-            # This is a redirect - validate the chain
-            pass  # Handled at navigation level
-    
-    def handle_response(response):
-        # Check for redirects
-        if response.status in (301, 302, 303, 307, 308):
-            location = response.headers.get("location")
-            if location:
-                # This will be validated during navigation
-                pass
-    
-    # Note: Full redirect chain validation requires more complex interception
-    # For now, we validate the final URL after navigation
-    
+
+    # Phase 0: Set up request interception for SSRF protection
+    # Block subresource requests to private/internal IPs
+    def handle_route(route, request):
+        try:
+            req_url = request.url
+            parsed = urllib.parse.urlparse(req_url)
+            host = parsed.hostname or ""
+
+            # Check if request targets a private/internal IP
+            if _is_private_ip(host):
+                # Check if it's an allowlisted endpoint
+                allowed, _ = _is_loopback_allowed(req_url)
+                if not allowed:
+                    security.audit_log("browser_subresource_blocked",
+                        f"url={req_url!r} reason=private_ip type={request.resource_type}")
+                    route.abort("blockedbyclient")
+                    return
+
+            # Block WebSocket connections to private IPs
+            if request.resource_type == "websocket":
+                if _is_private_ip(host):
+                    allowed, _ = _is_loopback_allowed(req_url)
+                    if not allowed:
+                        security.audit_log("browser_websocket_blocked",
+                            f"url={req_url!r} reason=private_ip")
+                        route.abort("blockedbyclient")
+                        return
+        except Exception:
+            # On any error, allow the request to avoid breaking legitimate traffic
+            pass
+        route.continue_()
+
+    # Intercept all requests for SSRF protection
+    page.route("**/*", handle_route)
+
+    # Block popup windows to untrusted origins
+    def handle_popup(popup):
+        try:
+            popup_url = popup.url
+            parsed = urllib.parse.urlparse(popup_url)
+            host = parsed.hostname or ""
+            if _is_private_ip(host):
+                allowed, _ = _is_loopback_allowed(popup_url)
+                if not allowed:
+                    security.audit_log("browser_popup_blocked", f"url={popup_url!r} reason=private_ip")
+                    popup.close()
+                    return
+        except Exception:
+            pass
+
+    page.on("popup", handle_popup)
+
     _pw_state.update({"pw": pw, "browser": browser, "page": page, "headless": headless})
     return page
 
@@ -312,7 +436,7 @@ def register(mcp) -> None:
     ) -> str:
         """
         Open a web URL (http:// or https://) in Playwright browser.
-        
+
         Phase 0 Security:
         - Only http:// and https:// schemes allowed
         - Loopback access restricted to explicit allowlist (Dashboard, MCP health)
@@ -322,108 +446,114 @@ def register(mcp) -> None:
         - Authentication required for administrative endpoints
         """
         clean_url = _normalize_url(url.strip())
-        
+
         # Scheme validation
         if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
             return "ERROR: only http:// and https:// URLs are allowed."
-        
+
+        # Sanitize URL for audit log (remove credentials from query/userinfo)
+        audit_url = _sanitize_url_for_log(clean_url)
+
         # DNS rebinding protection
         allowed, reason = _check_dns_rebinding_protection(clean_url)
         if not allowed:
-            security.audit_log("browser_blocked", f"url={clean_url!r} reason=dns_rebinding detail={reason}")
+            security.audit_log("browser_blocked", f"url={audit_url!r} reason=dns_rebinding detail={reason}")
             return f"ERROR: {reason}"
-        
+
         # Loopback allowlist check
         parsed = urllib.parse.urlparse(clean_url)
         host = parsed.hostname or ""
         port = parsed.port
-        
+
         # Check if this is a loopback/private IP request
         is_loopback = _is_private_ip(host)
-        
+
         if is_loopback:
             # Determine if auth is required for this endpoint
             require_auth = False
             for entry in _BROWSER_LOOPBACK_ALLOWLIST:
-                if (entry["scheme"] == parsed.scheme and 
-                    entry["host"] == host and 
+                if (entry["scheme"] == parsed.scheme and
+                    entry["host"] == host and
                     entry["port"] == port):
                     require_auth = entry["requires_auth"]
                     break
-            
+
             allowed, reason = _is_loopback_allowed(clean_url, require_auth=require_auth)
             if not allowed:
-                security.audit_log("browser_blocked", f"url={clean_url!r} reason=loopback_not_allowed detail={reason}")
+                security.audit_log("browser_blocked", f"url={audit_url!r} reason=loopback_not_allowed detail={reason}")
                 return f"ERROR: {reason}"
-            
+
             # Check authentication for protected endpoints
             if require_auth and not _has_valid_auth_context(clean_url):
-                security.audit_log("browser_blocked", f"url={clean_url!r} reason=auth_required")
+                security.audit_log("browser_blocked", f"url={audit_url!r} reason=auth_required")
                 return "ERROR: Authentication required for this endpoint. Use Dashboard or MCP directly."
-        
-        security.audit_log("browser_open", f"url={clean_url!r} headless={headless}")
-        
+
+        security.audit_log("browser_open", f"url={audit_url!r} headless={headless}")
+
         def _do():
             page = _ensure_page(headless=headless)
             redirect_count = 0
             current_url = clean_url
-            
+
             # Navigate with redirect tracking
             for _ in range(_MAX_REDIRECT_HOPS + 1):
                 resp = page.goto(current_url, wait_until=wait_until, timeout=max(5, min(int(timeout), 60)) * 1000)
                 status = resp.status if resp else "n/a"
-                
-                # Check for redirect
-                if resp and resp.status in (301, 302, 303, 307, 308):
-                    location = resp.headers.get("location")
-                    if location:
-                        redirect_count += 1
-                        # Resolve relative redirect URLs
-                        next_url = urllib.parse.urljoin(current_url, location)
-                        next_url = _normalize_url(next_url)
-                        
-                        # Validate redirect target
-                        allowed, reason = _validate_redirect_chain(current_url, next_url, redirect_count)
-                        if not allowed:
-                            security.audit_log("browser_redirect_blocked", 
-                                f"from={current_url!r} to={next_url!r} reason={reason}")
-                            return f"ERROR: Redirect blocked - {reason}"
-                        
-                        current_url = next_url
-                        continue
-                
-                # Final URL validation
-                final_allowed, final_reason = _is_loopback_allowed(current_url)
-                if not final_allowed:
-                    security.audit_log("browser_blocked", f"final_url={current_url!r} reason={final_reason}")
-                    return f"ERROR: Navigation blocked - {final_reason}"
-                
+
+                # After navigation, check the ACTUAL page URL (handles redirects properly)
+                actual_url = page.url
+                actual_parsed = urllib.parse.urlparse(actual_url)
+                actual_host = actual_parsed.hostname or ""
+
+                # Validate the actual URL after any redirects
+                if actual_url != current_url:
+                    redirect_count += 1
+                    if redirect_count > _MAX_REDIRECT_HOPS:
+                        security.audit_log("browser_redirect_blocked",
+                            f"from={_sanitize_url_for_log(current_url)!r} to={_sanitize_url_for_log(actual_url)!r} reason=max_redirects_exceeded")
+                        return f"ERROR: Maximum redirect hops ({_MAX_REDIRECT_HOPS}) exceeded"
+
+                    # Validate redirect target
+                    allowed, reason = _validate_redirect_chain(current_url, actual_url, redirect_count)
+                    if not allowed:
+                        security.audit_log("browser_redirect_blocked",
+                            f"from={_sanitize_url_for_log(current_url)!r} to={_sanitize_url_for_log(actual_url)!r} reason={reason}")
+                        return f"ERROR: Redirect blocked - {reason}"
+
+                    current_url = actual_url
+                    continue
+
+                # Check if the actual URL targets a private IP (including via JavaScript navigation)
+                if _is_private_ip(actual_host):
+                    allowed, reason = _is_loopback_allowed(actual_url)
+                    if not allowed:
+                        security.audit_log("browser_blocked",
+                            f"final_url={_sanitize_url_for_log(actual_url)!r} reason={reason}")
+                        return f"ERROR: Navigation blocked - {reason}"
+
                 # DNS rebinding check on final URL
-                dns_allowed, dns_reason = _check_dns_rebinding_protection(current_url)
+                dns_allowed, dns_reason = _check_dns_rebinding_protection(actual_url)
                 if not dns_allowed:
-                    security.audit_log("browser_blocked", f"final_url={current_url!r} reason=dns_rebinding detail={dns_reason}")
+                    security.audit_log("browser_blocked",
+                        f"final_url={_sanitize_url_for_log(actual_url)!r} reason=dns_rebinding detail={dns_reason}")
                     return f"ERROR: {dns_reason}"
-                
-                return f"OK: status={status} title={page.title()!r} url={page.url}"
-            
-            # No redirect or max redirects reached
-            final_allowed, final_reason = _is_loopback_allowed(current_url)
-            if not final_allowed:
-                security.audit_log("browser_blocked", f"final_url={current_url!r} reason={final_reason}")
-                return f"ERROR: Navigation blocked - {final_reason}"
-            
-            status = resp.status if resp else "n/a"
-            return f"OK: status={status} title={page.title()!r} url={page.url}"
-        
+
+                return f"OK: status={status} title={page.title()!r} url={_sanitize_url_for_log(actual_url)}"
+
+            # Max redirects reached
+            security.audit_log("browser_redirect_blocked",
+                f"from={_sanitize_url_for_log(current_url)!r} reason=max_redirects_exceeded")
+            return f"ERROR: Maximum redirect hops ({_MAX_REDIRECT_HOPS}) exceeded"
+
         try:
             return _run_pw(_do)
         except Exception as exc:
-            security.audit_log("browser_error", f"url={clean_url!r} error={exc!r}")
+            security.audit_log("browser_error", f"url={audit_url!r} error={exc!r}")
             return f"ERROR: {exc}"
 
     # ... rest of the browser tools (click, type, read, screenshot, close) remain unchanged
     # but should also validate URLs they interact with
-    
+
     @mcp.tool(annotations=RW, structured_output=False)
     def browser_click(selector: str, timeout: int = 10) -> str:
         """Click an element in the active Playwright page using CSS selector or 'text=...'."""
