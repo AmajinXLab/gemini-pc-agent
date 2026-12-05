@@ -1060,71 +1060,129 @@ _tools_context.register(mcp)
 
 
 # --------------------------------------------------------------------------
-# MCP Resources & Prompts (F-507)
+# MCP Resources & Prompts (F-507) — Phase 0: Security Enforcement
 # --------------------------------------------------------------------------
+
+
+def _check_resource_access(resource_uri: str, tool_name: str = "resource") -> tuple[bool, str]:
+    """
+    Check if access to a resource is allowed under current security policy.
+    Returns (allowed, error_message).
+    """
+    # Check active security policy
+    c = cfg.load()
+    active_profile = str(c.get("security", {}).get("active_profile", "") or "")
+    
+    # Read-only profile blocks sensitive resources
+    if active_profile == "read_only":
+        sensitive_resources = {
+            "pc://memory",
+            "pc://logs/recent",
+            "pc://agent/rules",
+        }
+        if resource_uri in sensitive_resources:
+            security.audit_log("resource_blocked", f"uri={resource_uri} reason=read_only_mode")
+            return False, f"ERROR: Resource '{resource_uri}' is blocked in read_only mode."
+    
+    # Access Scope enforcement for resources
+    scope = security.get_access_scope()
+    mode = scope["mode"]
+    if mode != "full":
+        # In project/app/combined mode, check if resource access is allowed
+        # Resources are treated as file-like for scope purposes
+        from security import check_access_scope
+        ok, msg, _ = check_access_scope("read_file", {"path": "."})
+        if not ok:
+            security.audit_log("resource_blocked", f"uri={resource_uri} reason=access_scope mode={mode}")
+            return False, f"ERROR: Resource access blocked by Access Scope ({mode})."
+    
+    return True, ""
+
+
+def _sanitize_resource_output(content: str) -> str:
+    """Apply secret sanitization to resource output."""
+    return security.sanitize_output(content)
 
 
 @mcp.resource("pc://system/summary")
 def resource_system_summary() -> str:
     """Live snapshot of host OS (Windows/Linux), CPU, RAM, and disk usage."""
-    return get_system_info()
+    ok, msg = _check_resource_access("pc://system/summary", "resource_system_summary")
+    if not ok:
+        return msg
+    return _sanitize_resource_output(get_system_info())
 
 
 @mcp.resource("pc://memory")
 def resource_memory() -> str:
     """Persistent cross-session memory (`memory.md`)."""
+    ok, msg = _check_resource_access("pc://memory", "resource_memory")
+    if not ok:
+        return msg
     mp = BASE_DIR / Path(str(cfg.get("features.memory_file", "memory.md") or "memory.md")).name
-    return mp.read_text(encoding="utf-8", errors="replace") if mp.exists() else "(memory.md is empty)"
+    content = mp.read_text(encoding="utf-8", errors="replace") if mp.exists() else "(memory.md is empty)"
+    return _sanitize_resource_output(content)
 
 
 @mcp.resource("pc://logs/recent")
 def resource_recent_logs() -> str:
     """Latest 40 entries from the mutation audit log."""
+    ok, msg = _check_resource_access("pc://logs/recent", "resource_recent_logs")
+    if not ok:
+        return msg
     if not ACTION_LOG.exists():
         return "(no audit log entries yet)"
     lines = ACTION_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
-    return "\n".join(lines[-40:])
+    return _sanitize_resource_output("\n".join(lines[-40:]))
 
 
 @mcp.resource("pc://agent/rules")
 def resource_agent_rules() -> str:
     """Agentic Brain rules (`AGENT_RULES.md`) and active persona metadata."""
+    ok, msg = _check_resource_access("pc://agent/rules", "resource_agent_rules")
+    if not ok:
+        return msg
     data = agent_brain.load_rules()
-    return f"# Active Persona: {data['persona']}\n\n{data['content']}"
+    content = f"# Active Persona: {data['persona']}\n\n{data['content']}"
+    return _sanitize_resource_output(content)
 
 
 @mcp.prompt()
 def agent_bootstrap(task: str = "") -> str:
     """Bootstrap prompt combining AGENT_RULES.md, persistent memory, and optional task."""
+    # Prompts are allowed but their content is sanitized
     data = agent_brain.load_rules()
     mem = resource_memory()
     task_line = f"\n\nCurrent Task:\n{task.strip()}" if task.strip() else ""
-    return (
+    content = (
         f"Follow these Agentic Brain rules (persona={data['persona']}):\n\n"
         f"{data['content']}\n\n"
         f"Persistent Memory (`memory.md`):\n{mem}"
         f"{task_line}"
     )
+    return _sanitize_resource_output(content)
 
 
 @mcp.prompt()
 def daily_health_check() -> str:
     """Prompt template to inspect PC health, disk space, battery, and recent agent logs."""
-    return (
+    content = (
         "Check this PC's health: call get_system_info, get_battery_info, "
         "and read pc://logs/recent. Summarize CPU/RAM/disk headroom, battery status, "
         "and flag any errors or unusual activity."
     )
+    return _sanitize_resource_output(content)
 
 
 @mcp.prompt()
 def safe_workspace_cleanup(folder: str = "") -> str:
     """Prompt template to inspect a folder and propose safe cleanup actions before deleting."""
     target = folder.strip() or str(Path.home() / "Downloads")
-    return (
+    content = (
         f"Inspect {target} with list_directory. Group files by type/size, identify large "
         "or duplicate installers/archives, and propose a cleanup plan before calling move_path or delete_path."
     )
+    return _sanitize_resource_output(content)
 
 # --------------------------------------------------------------------------
 # ASGI assembly: Streamable HTTP (/mcp) + SSE (/sse) on one port

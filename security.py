@@ -1095,7 +1095,7 @@ def request_approval(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, s
     """
     c = cfg.load()
     sec = c.get("security", {})
-    timeout_sec = max(3, min(30, int(sec.get("approval_timeout_seconds", 8))))  # 3-30s, default 8s
+    timeout_sec = min(8, max(3, int(sec.get("approval_timeout_seconds", 8))))  # 3-8s, default 8s (hard cap)
     approval_id = f"apr_{int(time.time())}_{secrets.token_hex(4)}"
     now = time.time()
     

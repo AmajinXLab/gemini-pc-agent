@@ -199,7 +199,8 @@ async def list_external_tools(*, force_refresh: bool = False) -> list[MCPTool]:
     if not force_refresh and mtime == _cache_mtime and (now - _cache_ts) < _CACHE_TTL_SEC:
         return list(_cached_tools)
 
-    servers = [s for s in load_servers() if s.get("enabled", True)]
+    # Phase 0: Default to disabled for security (fail-closed)
+    servers = [s for s in load_servers() if s.get("enabled", False)]
     if not servers:
         _cache_mtime = mtime
         _cache_ts = now
@@ -227,7 +228,7 @@ def parse_external_tool_name(name: str) -> tuple[str, str] | None:
     if not sid or not tool_name:
         return None
     for srv in load_servers():
-        if srv.get("id") == sid and srv.get("enabled", True):
+        if srv.get("id") == sid and srv.get("enabled", False):
             return sid, tool_name
     return None
 

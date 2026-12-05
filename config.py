@@ -167,7 +167,7 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
     return cfg
 
 
-def _migrate_v1_to_v2(raw: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _migrate_v1_to_v2(raw: dict[str, Any], source_path: Path | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """
     Phase 0: Migrate v1 config to v2 with conservative defaults.
     
@@ -190,10 +190,11 @@ def _migrate_v1_to_v2(raw: dict[str, Any]) -> tuple[dict[str, Any], dict[str, An
     
     # Create pre-migration backup
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_path = CONFIG_FILE.with_name(f"config.json.backup_v1_{timestamp}")
+    src = source_path or CONFIG_FILE
+    backup_path = src.with_name(f"config.json.backup_v1_{timestamp}")
     try:
-        if CONFIG_FILE.exists():
-            shutil.copy2(CONFIG_FILE, backup_path)
+        if src.exists():
+            shutil.copy2(src, backup_path)
             report["backup_path"] = str(backup_path)
     except OSError:
         report["warnings"].append("Failed to create pre-migration backup")
@@ -299,7 +300,7 @@ def _load_json_safe(path: Path, source_path: Path | None = None) -> dict[str, An
 
 
 def load(path: Path = CONFIG_FILE, *, force: bool = False) -> dict[str, Any]:
-    """Load config.json with mtime caching, v1->v2 migration, and Safe Recovery Mode."""
+    """Load config.json with mtime caching, v1->v2 migration (with consent), and Safe Recovery Mode."""
     global _cached_mtime, _cached_data
     with _lock:
         if path != CONFIG_FILE:
@@ -327,13 +328,26 @@ def load(path: Path = CONFIG_FILE, *, force: bool = False) -> dict[str, Any]:
                 _cached_data = recovery_config
                 return copy.deepcopy(recovery_config)
 
-        # Phase 0: Migration v1 -> v2
+        # Phase 0: Migration v1 -> v2 (with consent)
         raw_version = raw.get("version", 1)
         if raw_version < SCHEMA_VERSION:
-            raw, migration_report = _migrate_v1_to_v2(raw)
-            # Store migration report for admin API
             global _last_migration_report
-            _last_migration_report = migration_report
+            # Check if migration consent has been given
+            migration_consent = raw.get("_migration_consent", False)
+            if not migration_consent:
+                # Migration pending consent - store report but don't migrate yet
+                _, migration_report = _migrate_v1_to_v2(raw)
+                _last_migration_report = migration_report
+                # Return current config with migration pending flag
+                merged = _validate(_deep_merge(DEFAULT_CONFIG, raw))
+                merged["_migration_pending"] = True
+                _cached_mtime = mtime
+                _cached_data = merged
+                return copy.deepcopy(merged)
+            else:
+                # Consent given - perform migration
+                raw, migration_report = _migrate_v1_to_v2(raw, source_path=path)
+                _last_migration_report = migration_report
 
         merged = _validate(_deep_merge(DEFAULT_CONFIG, raw))
         _cached_mtime = mtime

@@ -652,6 +652,56 @@ async def api_config_reset(request: Request) -> JSONResponse:
     )
 
 
+async def api_migration_status(request: Request) -> JSONResponse:
+    """Get migration status and pending report."""
+    err = _require_auth(request)
+    if err:
+        return err
+    c = cfg.load(force=True)
+    migration_pending = c.get("_migration_pending", False)
+    report = cfg.get_migration_report()
+    return JSONResponse({
+        "migration_pending": migration_pending,
+        "report": report,
+    })
+
+
+async def api_migration_consent(request: Request) -> JSONResponse:
+    """Give consent for v1->v2 config migration."""
+    err = _require_auth(request, mutating=True)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    action = str(body.get("action", "")).strip().lower()
+    if action not in ("accept", "decline"):
+        return JSONResponse({"error": "action must be 'accept' or 'decline'"}, status_code=400)
+    
+    c = cfg.load(force=True)
+    if not c.get("_migration_pending", False):
+        return JSONResponse({"error": "no pending migration"}, status_code=400)
+    
+    if action == "decline":
+        # User declined - remove pending flag, keep v1 config
+        c.pop("_migration_pending", None)
+        cfg.save(c)
+        _audit("migration_declined", "user declined v1->v2 migration")
+        return JSONResponse({"ok": True, "action": "declined", "message": "Migration declined. Current v1 config preserved."})
+    
+    # action == "accept"
+    # Set consent flag to allow migration on next load
+    c["_migration_consent"] = True
+    c.pop("_migration_pending", None)
+    cfg.save(c)
+    
+    # Force reload to trigger migration
+    cfg.load(force=True)
+    _audit("migration_accepted", "user accepted v1->v2 migration")
+    return JSONResponse({"ok": True, "action": "accepted", "message": "Migration accepted. Config migrated to v2."})
+
+
 async def api_logs_audit(request: Request) -> Any:
     err = _require_auth(request)
     if err:
@@ -1035,6 +1085,12 @@ async def api_totp_enable(request: Request) -> JSONResponse:
     security.save_totp_secret(_PENDING_TOTP_SECRET)
     _PENDING_TOTP_SECRET = None
     cfg.set_value("admin.totp", True)
+    # Rotate task integrity key on TOTP enable (credential rotation)
+    try:
+        import watchdog
+        watchdog._rotate_integrity_key()
+    except Exception:
+        pass
     _audit("admin_totp_enabled", "totp=true")
     return JSONResponse({"ok": True, "totp_enabled": True})
 
@@ -1045,6 +1101,12 @@ async def api_totp_disable(request: Request) -> JSONResponse:
         return err
     security.clear_totp_secret()
     cfg.set_value("admin.totp", False)
+    # Invalidate task integrity key on TOTP disable (credential rotation)
+    try:
+        import watchdog
+        watchdog._invalidate_integrity_key()
+    except Exception:
+        pass
     _audit("admin_totp_disabled", "totp=false")
     return JSONResponse({"ok": True, "totp_enabled": False})
 
@@ -1802,6 +1864,8 @@ def build_app():
         Route("/api/config", api_config_get, methods=["GET"]),
         Route("/api/config", api_config_put, methods=["PUT"]),
         Route("/api/config/reset", api_config_reset, methods=["POST"]),
+        Route("/api/config/migration/status", api_migration_status, methods=["GET"]),
+        Route("/api/config/migration/consent", api_migration_consent, methods=["POST"]),
         Route("/api/tools", api_tools_get, methods=["GET"]),
         Route("/api/tools/policy", api_tools_policy_put, methods=["PUT"]),
         Route("/api/approvals", api_approvals_get, methods=["GET"]),

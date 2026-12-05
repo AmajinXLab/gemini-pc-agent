@@ -55,33 +55,123 @@ CLOUDFLARED_FALLBACKS = (r"C:\Program Files (x86)\cloudflared\cloudflared.exe",)
 PORT = DEFAULT_PORT
 _STOP_REQUESTED = False
 
-# HMAC key for task integrity (derived from admin token)
+# HMAC key for task integrity (dedicated key stored in protected file)
 _TASK_HMAC_KEY: bytes | None = None
+_TASK_HMAC_KEY_ID: str | None = None
+_TASK_HMAC_KEY_FILE = BASE / "logs" / "task-integrity.key"
 _TASKS_LOCK = threading.RLock()
+_KEY_ROTATION_LOCK = threading.RLock()
+
+
+def _load_or_create_integrity_key() -> tuple[bytes, str]:
+    """
+    Load or create the dedicated task integrity key.
+    
+    Returns (key, key_id).
+    Key is stored in a protected file with restricted permissions.
+    """
+    global _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
+    
+    if _TASK_HMAC_KEY is not None and _TASK_HMAC_KEY_ID is not None:
+        return _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
+    
+    with _KEY_ROTATION_LOCK:
+        # Double-check after acquiring lock
+        if _TASK_HMAC_KEY is not None and _TASK_HMAC_KEY_ID is not None:
+            return _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
+        
+        # Try to load existing key
+        if _TASK_HMAC_KEY_FILE.exists():
+            try:
+                key_data = json.loads(_TASK_HMAC_KEY_FILE.read_text(encoding="utf-8"))
+                key_b64 = key_data.get("key")
+                key_id = key_data.get("key_id")
+                created_at = key_data.get("created_at")
+                
+                if key_b64 and key_id:
+                    import base64
+                    key = base64.b64decode(key_b64)
+                    if len(key) == 32:  # 256-bit key
+                        _TASK_HMAC_KEY = key
+                        _TASK_HMAC_KEY_ID = key_id
+                        log(f"Loaded task integrity key (id={key_id}, created={created_at})")
+                        return _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
+            except (OSError, ValueError, KeyError) as exc:
+                log(f"Failed to load integrity key: {exc}; generating new key")
+        
+        # Generate new key
+        import base64
+        import secrets
+        new_key = secrets.token_bytes(32)
+        new_key_id = f"tik_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(4)}"
+        
+        key_data = {
+            "key": base64.b64encode(new_key).decode("ascii"),
+            "key_id": new_key_id,
+            "created_at": datetime.now().isoformat(),
+        }
+        
+        # Write atomically with restricted permissions
+        tmp = _TASK_HMAC_KEY_FILE.with_suffix(".tmp")
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(key_data, indent=2), encoding="utf-8")
+        try:
+            pos.restrict_file_permissions(tmp)
+        except Exception:
+            pass
+        os.replace(tmp, _TASK_HMAC_KEY_FILE)
+        
+        _TASK_HMAC_KEY = new_key
+        _TASK_HMAC_KEY_ID = new_key_id
+        log(f"Generated new task integrity key (id={new_key_id})")
+        return new_key, new_key_id
+
 
 def _get_task_hmac_key() -> bytes:
-    """Derive HMAC key from admin-token.txt for task integrity."""
-    global _TASK_HMAC_KEY
-    if _TASK_HMAC_KEY is not None:
-        return _TASK_HMAC_KEY
-    admin_token_path = BASE / "admin-token.txt"
-    if admin_token_path.exists():
-        token = admin_token_path.read_text(encoding="utf-8-sig").strip()
-        if token:
-            _TASK_HMAC_KEY = hashlib.sha256(token.encode("utf-8")).digest()
-            return _TASK_HMAC_KEY
-    # Fallback: derive from MCP secret if admin token not available
-    mcp_token = os.environ.get("GEMINI_AGENT_TOKEN", "").strip()
-    if mcp_token:
-        _TASK_HMAC_KEY = hashlib.sha256(mcp_token.encode("utf-8")).digest()
-    else:
-        # Last resort: use a constant (not ideal but prevents crashes)
-        _TASK_HMAC_KEY = hashlib.sha256(b"gemini-pc-agent-task-integrity").digest()
-    return _TASK_HMAC_KEY
+    """Get the current task integrity key."""
+    key, _ = _load_or_create_integrity_key()
+    return key
+
+
+def _get_task_hmac_key_id() -> str:
+    """Get the current task integrity key ID."""
+    _, key_id = _load_or_create_integrity_key()
+    return key_id
+
+
+def _invalidate_integrity_key() -> None:
+    """Invalidate the current integrity key (e.g., on admin token rotation)."""
+    global _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
+    with _KEY_ROTATION_LOCK:
+        _TASK_HMAC_KEY = None
+        _TASK_HMAC_KEY_ID = None
+        # Remove the key file
+        if _TASK_HMAC_KEY_FILE.exists():
+            try:
+                _TASK_HMAC_KEY_FILE.unlink()
+                log("Invalidated task integrity key file")
+            except OSError:
+                pass
+
+
+def _rotate_integrity_key() -> tuple[bytes, str]:
+    """Rotate the integrity key to a new one."""
+    global _TASK_HMAC_KEY, _TASK_HMAC_KEY_ID
+    with _KEY_ROTATION_LOCK:
+        # Invalidate current
+        _TASK_HMAC_KEY = None
+        _TASK_HMAC_KEY_ID = None
+        if _TASK_HMAC_KEY_FILE.exists():
+            try:
+                _TASK_HMAC_KEY_FILE.unlink()
+            except OSError:
+                pass
+        # Generate new
+        return _load_or_create_integrity_key()
 
 
 def _compute_task_hmac(task_spec: dict) -> str:
-    """Compute HMAC over full task execution specification."""
+    """Compute HMAC over full task execution specification with key ID."""
     # Canonical spec: command, cwd, schedule_type, interval/daily_time, enabled, id
     spec = {
         "command": task_spec.get("command", ""),
@@ -95,7 +185,10 @@ def _compute_task_hmac(task_spec: dict) -> str:
     }
     canon = json.dumps(spec, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     key = _get_task_hmac_key()
-    return hmac.new(key, canon.encode("utf-8"), hashlib.sha256).hexdigest()
+    key_id = _get_task_hmac_key_id()
+    # Include key_id in the HMAC for key rotation detection
+    hmac_input = f"{key_id}:{canon}"
+    return hmac.new(key, hmac_input.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def _verify_task_hmac(task_spec: dict) -> bool:
