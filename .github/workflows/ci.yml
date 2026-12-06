@@ -41,7 +41,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
-          "$VENV_PY" -m py_compile platform_os.py config.py security.py watchdog.py admin.py server.py tools/*.py tests/test_platform_os.py
+          "$VENV_PY" -m py_compile platform_os.py config.py security.py watchdog.py admin.py server.py tools/*.py tests/test_platform_os.py tests/test_symlink_junction_containment.py tests/test_dns_rebinding.py
 
       - name: Run platform_os tests
         shell: bash
@@ -81,15 +81,28 @@ jobs:
           if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
           "$VENV_PY" tests/test_phase8_context.py
 
-      # Browser SSRF regression suite (Phase 0 hardening).
-      # Windows-only: the suite drives a real Chromium/Chrome instance and the
-      # local loopback sentinel servers, and it has not been executed on Linux
-      # yet. A green run here is Windows evidence only.
-      - name: Run browser SSRF regression suite (Windows)
-        if: runner.os == 'Windows'
+      # Path security: symlink / junction / ADS containment (SYM-001..SYM-012).
+      - name: Run symlink/junction containment tests
         shell: bash
         run: |
-          VENV_PY=".venv/Scripts/python.exe"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
+          "$VENV_PY" tests/test_symlink_junction_containment.py
+
+      # DNS rebinding / egress proxy closure (DNS-001..DNS-022).
+      - name: Run DNS rebinding and egress proxy tests
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
+          "$VENV_PY" -m pip install -q "pytest==9.2.0" "websockets==17.4"
+          "$VENV_PY" tests/test_dns_rebinding.py
+
+      # Browser SSRF regression suite (Phase 0 hardening).
+      # Now cross-platform: Chromium is launched through the local egress proxy
+      # on both Ubuntu and Windows (verified green on both).
+      - name: Run browser SSRF regression suite
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
           "$VENV_PY" -m pip install -q "pytest==9.2.0" "websockets==17.4"
           "$VENV_PY" -m playwright install chromium
           "$VENV_PY" -m pytest tests/test_browser_ssrf_runtime.py -v

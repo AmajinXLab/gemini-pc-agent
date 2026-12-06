@@ -1,7 +1,7 @@
 # Gemini PC Agent — Incident Register
 
-**Last Updated:** 2026-12-04
-**Audit Baseline:** `main` at `048b0bb` (`VERSION`: `1.4.1`, tag: `v1.4.1` — **RELEASED / PUBLISHED**; Phase 0 Batch 1 & Batch 2 static audit complete, implementation not started)
+**Last Updated:** 2026-12-06
+**Baseline:** `main` at `048b0bb` (`VERSION`: `1.4.1`, tag: `v1.4.1`); Phase 0 / Wave 2 Security Hardening (`M0`) verified on branch `phase1-security-hardening` (`ADR-002`, held pending `M1` & merge)
 **Policy:** An incident is **never** marked `RESOLVED` or `VERIFIED FIXED` merely because code was analyzed or changed. Resolution requires implementing the fix and passing its acceptance criteria.
 
 > **Public Redaction Notice:** This public register records incident symptoms, impact, priorities, statuses, root-cause confidence, and acceptance criteria. Detailed line numbers, internal call paths, and private runtime logs are maintained separately in internal project documentation.
@@ -17,8 +17,8 @@
 | `INC-003` | Gemini Web request timeout around 20 seconds | **P0** | High (empirical ~20s window + missing soft timeout) | `OPEN` | Phase 2 |
 | `INC-004` | Gemini Web blocks file-writing arguments containing local URLs | **P1** | Medium (observed gateway behavior; no local template mechanism yet) | `OPEN` | Phase 3 |
 | `INC-005` | Linux/Windows feature, identity, capability, and installer differences | **P1** | High (confirmed by repository static audit) | `OPEN` | Phase 4 |
-| `INC-006` | Scheduler executes commands outside the normal MCP tool policy pipeline | **P0** | High (confirmed by Phase 0 Batch 2 static audit on `v1.4.1`) | `OPEN` | Phase 0 / Phase 2 |
-| `INC-007` | Security defaults and policy/configuration protections require least-privilege hardening | **P0** | High (confirmed by Phase 0 Batch 1 & 2 static audit on `v1.4.1`) | `OPEN` | Phase 0 |
+| `INC-006` | Scheduler executes commands outside the normal MCP tool policy pipeline | **P0** | High | `PARTIALLY FIXED (Phase 0 policy verified on branch; M2 Process Supervisor pending)` | M0 / M2 (Phase 0 / Phase 2) |
+| `INC-007` | Security defaults and policy/configuration protections require least-privilege hardening | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M0 (Phase 0) |
 | `INC-008` | Gemini Web / `WindowsPCAgent` connection interruption after Dashboard restart (2026-12-04) | **P0** | Low–Medium (**Hypothesis only** — root cause not proven) | `OPEN / UNDER INVESTIGATION` | Investigation / Operational Reliability |
 
 ---
@@ -114,8 +114,7 @@
 ### INC-006 — Scheduler Executes Commands Outside the Normal MCP Tool Policy Pipeline
 
 - **Priority:** `P0`
-- **Status:** `OPEN`
-- **Root-Cause Confidence:** `High` (confirmed by Phase 0 Batch 2 static audit on `v1.4.1` / `048b0bb`)
+- **Status:** `PARTIALLY FIXED (Phase 0 policy/HMAC pipeline verified on branch phase1-security-hardening; M2 Process Supervisor integration pending)`
 - **Symptoms:** Local scheduled tasks executed by the background Watchdog — as well as manual task execution triggered from the Admin Dashboard — operate outside the standard MCP security policy pipeline.
 - **Impact:** Scheduled tasks bypass runtime command policy checks (including `read_only` mode), Access Scope and working-directory validation, approval/integrity checks, standard audit logging (`actions.log`), and output secret sanitization, weakening enforcement consistency across execution channels.
 - **Audit Summary:** Phase 0 Batch 2 static review on `v1.4.1` (`048b0bb`) confirmed that Watchdog automated execution does not invoke the security policy engine, persists unredacted task output, lacks safe working-directory validation, and lacks cross-process locking on task storage; Dashboard manual task runs similarly bypass active security profiles and Access Scope checks. Target remediation design (Unified Security Gateway + full-specification HMAC verification + `read_only` blocking across both Watchdog and Dashboard manual runs) is locked for Phase 0 and Phase 2, but **not yet implemented**. Full code-level evidence is recorded in private internal audit notes.
@@ -130,7 +129,7 @@
 ### INC-007 — Security Defaults and Policy/Configuration Protections Require Least-Privilege Hardening
 
 - **Priority:** `P0`
-- **Status:** `OPEN`
+- **Status:** `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)`
 - **Root-Cause Confidence:** `High` (confirmed by Phase 0 Batch 1 & Batch 2 static audit on `v1.4.1` / `048b0bb`)
 - **Symptoms:** First-install defaults grant broad local access without approval, and policy, Access Scope, approval, configuration-migration, and filesystem enforcement exhibit open `P0` hardening gaps across unregistered tools, read-only presets, external MCP tools, and sensitive configuration files.
 - **Impact:** Fresh installations do not default to least-privilege operation, and cross-channel inconsistencies across tool classification, read-only policy controls, Access Scope enforcement, approval workflows, and configuration/path protection leave critical security boundaries incomplete until Phase 0 hardening is implemented and verified.

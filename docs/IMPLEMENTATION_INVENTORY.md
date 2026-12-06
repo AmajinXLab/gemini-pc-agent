@@ -1,9 +1,9 @@
 # Gemini PC Agent — Implementation Inventory
 
-**Audit Date:** 2026-12-04 (Phase 0 Batch 1 & Batch 2 static read-only audit complete)
-**Source of Truth Audited:** `<windows-dev-workspace>` (`main` at `048b0bb`, `VERSION`: `1.4.1`, tag: `v1.4.1` — **RELEASED / PUBLISHED**)
-**Phase 0 Implementation Status:** **NOT STARTED** (`0` security items `VERIFIED FIXED`; status `Conditional GO` awaiting explicit implementation approval gate)
-**Linux Runtime (`<linux-deploy-dir>`):** Untouched (remains at `v1.4.0`); all Linux findings below are derived from static repository source inspection.
+**Audit Date:** 2026-12-04 (Phase 0 static audit) | **Updated:** 2026-12-06 (`M0` Consolidation on branch `phase1-security-hardening`)
+**Production Baseline:** `<windows-dev-workspace>` (`main` at `048b0bb`, `VERSION`: `1.4.1`, tag: `v1.4.1` — **RELEASED / PUBLISHED**)
+**Phase 0 + Wave 2 Implementation Status:** **IMPLEMENTED & VERIFIED ON BRANCH `phase1-security-hardening`** (`P0-01`–`P0-08` + Browser SSRF + Symlink/Junction/ADS containment + Local Egress Proxy; held on branch per `ADR-002` Option B pending `M1` & merge to `main`)
+**Linux Runtime (`<linux-deploy-dir>`):** Untouched (remains at `v1.4.0`); Windows verification executed on `.venv` (`2026-12-06`).
 
 ---
 

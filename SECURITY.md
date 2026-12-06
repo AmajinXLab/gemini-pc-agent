@@ -22,3 +22,26 @@
 - Stop the tunnel (`start.ps1 -Stop`) whenever you are not actively using the agent.
 - Use `tunnel.expose = "private"` (`tailscale serve`) if you only connect from devices on your own Tailscale tailnet.
 - Review `logs/actions.log` (or the **Audit Log** tab) periodically.
+
+## Network Security: DNS Rebinding & Egress Proxy (Phase 1)
+
+Outbound browser and Node HTTP connections are routed through a **local
+in-process egress proxy** (`tools/egress_proxy.py`) that closes the DNS
+rebinding TOCTOU:
+
+- The proxy resolves DNS, validates **every** resolved address against the
+  private-address policy, pins one public IP, and connects only to that pinned
+  IP (never re-resolving the hostname at connect time).
+- TLS is not intercepted: HTTPS/WSS uses CONNECT tunneling so end-to-end
+  certificate validation is preserved.
+- The proxy fails closed: DNS failure, any private/blocked record, or proxy
+  unavailability rejects the connection (no direct-network fallback).
+- Chromium is launched through the proxy (`proxy=`); Node HTTP preflight
+  fetches (`context.request`) are routed through the same proxy.
+- Loopback self-access to `127.0.0.1:8768` (Dashboard) and
+  `127.0.0.1:8767` (MCP health) remains direct and is guarded by the exact
+  origin allowlist + authentication gate in `evaluate_url`. Chromium bypasses
+  its proxy for loopback; the proxy also blocks loopback as defense in depth.
+
+See `docs/DECISION-LOG.md` (`ADR-001`) for the full design, trade-offs, and test
+strategy (`DNS-001`..`DNS-022`).

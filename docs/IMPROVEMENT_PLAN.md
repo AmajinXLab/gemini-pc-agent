@@ -1,8 +1,9 @@
 # Gemini PC Agent — Reliability, Security & Cross-Platform Improvement Plan
 
-**Last Updated:** 2026-12-04
+**Last Updated:** 2026-12-06
 **Repository Baseline:** `main` at `048b0bb` (`VERSION`: `1.4.1`, tag: `v1.4.1` — **RELEASED / PUBLISHED**)
-**Phase 0 Status:** Static Audit Batch 1 & Batch 2 **COMPLETED** (`P0-01`–`P0-08` `CONFIRMED`) | Target Design **LOCKED** | Implementation **NOT STARTED** (`Conditional GO` — awaiting explicit implementation approval gate)
+**Phase 0 / Milestone M0 Status:** **IMPLEMENTED & VERIFIED ON BRANCH `phase1-security-hardening`** (`P0-01`–`P0-08` + Wave 2 Browser SSRF / Symlink-Junction-ADS containment / Local Egress Proxy `ADR-001`; held on branch per `ADR-002` Option B — pending merge/release with `M1`)
+**Next Active Milestone:** **`M1` — Tailscale Port Isolation (`INC-001`)** (see [docs/CURRENT-STATE.md](CURRENT-STATE.md) & [docs/TASKS.md](TASKS.md))
 **Target Platforms:** Windows 10/11 + Linux (X11, Wayland, Headless)
 **Priority Axis:** Reliability → Security → Compatibility → Automation
 
@@ -56,12 +57,12 @@ During active sessions connected via Gemini Web (`WindowsPCAgent`):
 - **NEVER** execute non-isolated tests against live MCP or Admin Dashboard endpoints.
 - Any task requiring a service restart, tunnel change, or disruptive test must stop immediately and be marked `BLOCKED — USER APPROVAL REQUIRED`.
 
-### 2.3 Change Control & Baseline Status (2026-12-04)
+### 2.3 Change Control & Baseline Status (2026-12-06)
 
-- **Active Release Baseline:** `v1.4.1` (`048b0bb`, annotated tag `v1.4.1`, `VERSION`: `1.4.1` — **RELEASED / PUBLISHED**). Phase 8 hardening (`tools/context_tools.py` and `tests/test_phase8_context.py`, `77/77 PASS` isolated default suite with zero production runtime delta) is committed and published on `main`.
+- **Active Release Baseline (`main`):** `v1.4.1` (`048b0bb`, annotated tag `v1.4.1`, `VERSION`: `1.4.1` — **RELEASED / PUBLISHED**).
+- **Active Development Branch (`phase1-security-hardening` / Milestone `M0`):** Phase 0 Security Hardening (`P0-01`–`P0-08`) plus Security Hardening Wave 2 (symlink/junction/ADS raw-path containment and `tools/egress_proxy.py` DNS rebinding TOCTOU closure) are implemented and verified on Windows (`.venv`: `py_compile` `35/35`, `test_phase0_security.py` `FAILS=0`, `test_symlink_junction_containment.py` `14/14`, `test_dns_rebinding.py` `27/27`, `test_browser_ssrf_runtime.py` `38/38`, `test_phase8_context.py` `FAILS=0`, `test_platform_os.py` `Failures: 0`). Held on branch per `ADR-002` (Option B) until **`M1` (Tailscale Port Isolation)** completes.
 - **Linux Deployment Status:** `<linux-deploy-dir>` remains untouched at `v1.4.0` pending scheduled release deployment.
-- **Unrelated Local Changes:** Preserved in the primary workspace outside Phase 0 scope; documentation and implementation work are isolated in dedicated Git worktrees.
-- **Phase 0 Audit & Gate Status:** Static read-only Audit Batch 1 and Batch 2 on `v1.4.1` (`048b0bb`) are **100% complete**, confirming all eight `P0-01`–`P0-08` finding groups. Status is **`Conditional GO`**: target architecture and user design decisions are locked, while **no Phase 0 security code has been implemented yet** and all open `P0` security weaknesses remain **unfixed** pending explicit implementation approval and passing acceptance tests.
+- **Unrelated Local Changes:** Preserved strictly inside `D:\jalal\Gemini-PC-Agent`; redundant worktrees (`wt-docs-phase0`, `wt-phase0`) consolidated into `D:\jalal\Gemini-PC-Agent-wt-phase1`.
 
 ---
 
@@ -71,7 +72,7 @@ During active sessions connected via Gemini Web (`WindowsPCAgent`):
 
 - **Priority:** Critical (`P0`)
 - **Addresses:** `INC-007`, `INC-006` (policy foundation)
-- **Current Status:** Read-Only Audit Batch 1 & Batch 2 **COMPLETE** (`P0-01`–`P0-08` `CONFIRMED`) | Target Architecture & Design Decisions **APPROVED** | Implementation **NOT STARTED** (`Conditional GO` — awaiting implementation approval gate)
+- **Current Status:** **IMPLEMENTED & VERIFIED ON BRANCH `phase1-security-hardening` (`M0`, awaiting `M1` & merge to `main` per `ADR-002`)** | Covers `P0-01`–`P0-08` + Wave 2 Browser SSRF, Symlink/Junction/ADS containment & Local Egress Proxy (`ADR-001`)
 - **Primary Components:** Configuration loader & defaults, security policy & Access Scope engines, authoritative tool registry (new), MCP server dispatch, external MCP bridge, Admin Dashboard policy & task controls, profile manager, Watchdog scheduler, OS abstraction defaults, filesystem/productivity/Obsidian tools
 
 #### Phase 0 Verified Audit Basis (`P0-01`–`P0-08` on `v1.4.1` / `048b0bb`)
