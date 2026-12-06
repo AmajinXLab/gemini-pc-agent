@@ -1,6 +1,26 @@
 # Changelog — Gemini PC Agent
 
-## [Unreleased] — Security Hardening (M0) + Tailscale Port Isolation (M1) (branch `phase1-security-hardening`)
+## [Unreleased] — Security Hardening (M0) + Tailscale Port Isolation (M1) + Process Supervisor (M2) (branch `phase1-security-hardening`)
+
+### Process Supervisor & Non-Blocking Execution (`M2` / `INC-002`, `INC-003`, `INC-006`)
+- New `process_supervisor.py`: cross-platform async `ProcessSupervisor` with
+  dedicated asyncio daemon loop, Windows Job Objects (`KILL_ON_JOB_CLOSE`) +
+  `taskkill` fallback, POSIX process-group `SIGTERM`→`SIGKILL` escalation,
+  concurrent stdout/stderr draining, byte-capped per-job logs, seek-based
+  `tail_log_file()`, 6 standardized job states (`queued`, `running`, `succeeded`,
+  `failed`, `timed_out`, `cancelled`), semaphore concurrency cap, and startup
+  orphan PID reconciliation.
+- `server.py`: converted `run_command` to non-blocking `async` execution with
+  configurable `server.sync_command_soft_timeout` (default `12`s) returning a
+  tracked `job_id` and partial output while long commands finish in background.
+- `tools/jobs.py`, `watchdog.py`, `web/app.js`: unified background jobs and
+  scheduled/manual tasks through `process_supervisor.get_supervisor()`, removed
+  duplicate shadowed `_exec_scheduled_task`, and enabled Stop for `queued` jobs.
+- `platform_os.py`: added `PATHEXT` and non-secret OS runtime variables to
+  `_SAFE_ENV_VARS` so PowerShell subprocesses resolve native executables cleanly
+  under isolated environments.
+- Added `tests/test_process_supervisor.py` (`23/23 PASS`) and wired into
+  `.github/workflows/ci.yml`.
 
 ### Tailscale Port Isolation (`M1` / `INC-001`)
 - New `tailscale_manager.py`: fixture-tested Serve/Funnel JSON status parser,

@@ -42,8 +42,12 @@ _LAST_LINUX_CPU_TIMES: tuple[int, int] | None = None
 # Safe environment variables that subprocesses may inherit (no secrets)
 _SAFE_ENV_VARS = {
     "PATH",
+    "PATHEXT",
+    "COMSPEC",
     "SYSTEMROOT",
+    "SYSTEMDRIVE",
     "WINDIR",
+    "OS",
     "TEMP",
     "TMP",
     "USERPROFILE",
@@ -53,6 +57,11 @@ _SAFE_ENV_VARS = {
     "PYTHONPATH",
     "NODE_PATH",
     "PYTHONIOENCODING",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMDATA",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
 }
 
 

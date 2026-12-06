@@ -13,11 +13,11 @@
 | ID | Incident Title | Priority | Root-Cause Confidence | Status | Roadmap Phase |
 |---|---|---|---|---|---|
 | `INC-001` | Tailscale HTTPS port conflict with OpenCode | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M1 (Phase 1) |
-| `INC-002` | MCP server becomes unresponsive during hanging SFTP command | **P0** | Medium–High (confirmed in static audit; event-loop profiling pending) | `OPEN` | Phase 2 |
-| `INC-003` | Gemini Web request timeout around 20 seconds | **P0** | High (empirical ~20s window + missing soft timeout) | `OPEN` | Phase 2 |
+| `INC-002` | MCP server becomes unresponsive during hanging SFTP command | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M2 (Phase 2) |
+| `INC-003` | Gemini Web request timeout around 20 seconds | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M2 (Phase 2) |
 | `INC-004` | Gemini Web blocks file-writing arguments containing local URLs | **P1** | Medium (observed gateway behavior; no local template mechanism yet) | `OPEN` | Phase 3 |
 | `INC-005` | Linux/Windows feature, identity, capability, and installer differences | **P1** | High (confirmed by repository static audit) | `OPEN` | Phase 4 |
-| `INC-006` | Scheduler executes commands outside the normal MCP tool policy pipeline | **P0** | High | `PARTIALLY FIXED (Phase 0 policy verified on branch; M2 Process Supervisor pending)` | M0 / M2 (Phase 0 / Phase 2) |
+| `INC-006` | Scheduler executes commands outside the normal MCP tool policy pipeline | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M0 / M2 (Phase 0 / Phase 2) |
 | `INC-007` | Security defaults and policy/configuration protections require least-privilege hardening | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M0 (Phase 0) |
 | `INC-008` | Gemini Web / `WindowsPCAgent` connection interruption after Dashboard restart (2026-12-04) | **P0** | Low–Medium (**Hypothesis only** — root cause not proven) | `OPEN / UNDER INVESTIGATION` | Investigation / Operational Reliability |
 
@@ -47,7 +47,7 @@
 ### INC-002 — MCP Server Unresponsive During Hanging SFTP Command
 
 - **Priority:** `P0`
-- **Status:** `OPEN`
+- **Status:** `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)`
 - **Root-Cause Confidence:** `Medium–High` (blocking execution & incomplete process-tree teardown confirmed by static audit; event-loop threading behavior under FastMCP requires controlled profiling)
 - **Symptoms:** Executing a hanging command (such as an interactive or stalled `sftp` session) through `run_command` can stall MCP responsiveness, and descendant child processes may survive timeout or keep output pipes open.
 - **Impact:** Interrupts active Gemini Web sessions, blocks follow-up diagnostic tool calls, and risks leaving orphaned background child processes consuming resources.
@@ -63,7 +63,7 @@
 ### INC-003 — Gemini Web Request Timeout Around 20 Seconds
 
 - **Priority:** `P0`
-- **Status:** `OPEN`
+- **Status:** `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)`
 - **Root-Cause Confidence:** `High` (empirical ~20s gateway timeout observed; absence of soft response timeout confirmed by static audit)
 - **Symptoms:** Synchronous MCP tool calls taking longer than approximately 20 seconds hit Gemini Web's client/gateway request deadline (`DEADLINE_EXCEEDED`), failing the turn even when the local task is progressing normally.
 - **Impact:** Long-running builds, transfers, or scripts fail to report results back to Gemini Web reliably and force manual retries or ad-hoc polling.
@@ -114,7 +114,7 @@
 ### INC-006 — Scheduler Executes Commands Outside the Normal MCP Tool Policy Pipeline
 
 - **Priority:** `P0`
-- **Status:** `PARTIALLY FIXED (Phase 0 policy/HMAC pipeline verified on branch phase1-security-hardening; M2 Process Supervisor integration pending)`
+- **Status:** `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)`
 - **Symptoms:** Local scheduled tasks executed by the background Watchdog — as well as manual task execution triggered from the Admin Dashboard — operate outside the standard MCP security policy pipeline.
 - **Impact:** Scheduled tasks bypass runtime command policy checks (including `read_only` mode), Access Scope and working-directory validation, approval/integrity checks, standard audit logging (`actions.log`), and output secret sanitization, weakening enforcement consistency across execution channels.
 - **Audit Summary:** Phase 0 Batch 2 static review on `v1.4.1` (`048b0bb`) confirmed that Watchdog automated execution does not invoke the security policy engine, persists unredacted task output, lacks safe working-directory validation, and lacks cross-process locking on task storage; Dashboard manual task runs similarly bypass active security profiles and Access Scope checks. Target remediation design (Unified Security Gateway + full-specification HMAC verification + `read_only` blocking across both Watchdog and Dashboard manual runs) is locked for Phase 0 and Phase 2, but **not yet implemented**. Full code-level evidence is recorded in private internal audit notes.

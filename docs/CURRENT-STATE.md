@@ -3,22 +3,22 @@
 - **Last Updated:** 2026-12-06
 - **Active Worktree & Branch:** `D:\jalal\Gemini-PC-Agent-wt-phase1` on `phase1-security-hardening`
 - **Production / Release Baseline:** `D:\jalal\Gemini-PC-Agent` on `main` (`048b0bb`, `VERSION`: `1.4.1`, tag `v1.4.1`) — **untouched**
-- **Active Milestone:** **`M1` — Tailscale Port Isolation (`INC-001`) Completed & Verified on Branch** → Next: **`M2` — Process Supervisor (`INC-002`, `INC-003`, `INC-006`)** or **`T-005`/`G7` Release Gate**
-- **Gates Passed:** `G0`, `G1`, `G3`, `G4`, **`G6` for `M0` & `M1`** (Windows `.venv` isolated verification)
+- **Active Milestone:** **`M2` — Process Supervisor & Non-Blocking Execution (`INC-002`, `INC-003`, `INC-006`) Completed & Verified on Branch** → Next: **`M3` — Gemini Web File-Writing Compatibility (`INC-004`)** or **`T-005`/`G7` Merge & Release**
+- **Gates Passed:** `G0`, `G1`, `G3`, `G4`, **`G6` for `M0`, `M1`, and `M2`** (Windows `.venv` isolated verification)
 - **Revision Queue Summary:** `0 Queued`, `0 Planned`, `0 Done` (see `docs/REVISIONS.md`)
-- **Latest Verification Status (Windows `.venv`, executed 2026-12-06 in `wt-phase1` after final `M1` edits):**
-  - `start.ps1` PowerShell AST parse check: **0 parse errors**
-  - `py_compile` (37 files: core + `tailscale_manager.py` + `tools/*.py` + `tests/*.py`): **37/37 PASS** (`exit 0`)
-  - `tests/test_tailscale_isolation.py`: **43/43 PASS** (`exit 0`, isolated JSON fixtures & mock CLI runner)
+- **Latest Verification Status (Windows `.venv`, executed 2026-12-06 in `wt-phase1` after final `M2` edits):**
+  - `py_compile` (39 files: core + `process_supervisor.py` + `tailscale_manager.py` + `tools/*.py` + `tests/*.py`): **39/39 PASS** (`exit 0`)
+  - `tests/test_process_supervisor.py`: **23/23 PASS** (`exit 0`, covers AC1–AC10, process-tree kill, soft/hard timeouts, >350 KB pipe draining, concurrency cap, orphan reconciliation, scheduler pipeline)
+  - `tests/test_tailscale_isolation.py`: **43/43 PASS** (`exit 0`)
   - `tests/test_phase0_security.py`: **PASS** (`FAILS=0`, `exit 0`)
   - `tests/test_symlink_junction_containment.py`: **14/14 PASS** (`exit 0`)
   - `tests/test_dns_rebinding.py`: **27/27 PASS** (`exit 0`)
   - `tests/test_phase8_context.py`: **PASS** (`FAILS=0`, `exit 0`)
   - `tests/test_platform_os.py`: **PASS** (`Failures: 0`, `exit 0`)
-  - *Earlier M0 verification (prior to M1 changes):* `pytest tests/test_browser_ssrf_runtime.py -v`: **38/38 PASS** (`105` assertions).
-  - *Scope note:* Linux runtime execution (`start.sh` / Linux Playwright) has not been re-run in this Windows session and awaits CI (`ubuntu-latest`) or Linux deployment test.
+  - *Earlier M0 verification:* `pytest tests/test_browser_ssrf_runtime.py -v`: **38/38 PASS** (`105` assertions).
+  - *Scope note:* Linux runtime execution (`SIGTERM`→`SIGKILL` process group teardown, Linux Playwright/Tailscale) has not been executed in this Windows session and awaits CI (`ubuntu-latest`) or Linux deployment test.
 - **Active Blockers:**
   - `INC-008` (Dashboard restart connectivity interruption): `BLOCKED — USER APPROVAL REQUIRED` (cannot be reproduced against live MCP/Tailscale without interrupting active sessions).
-  - Merge / Release of `phase1-security-hardening` to `main`: intentionally **deferred** under `ADR-002` (Option B) pending user decision to continue `M2` or cut release.
+  - Merge / Release of `phase1-security-hardening` to `main`: intentionally **deferred** under `ADR-002` (Option B) pending user decision to continue `M3` or cut release.
 - **Pending User Decisions:**
-  - Choose next action: proceed with **`M2` (Process Supervisor & Non-Blocking Execution, `T-009`–`T-012`)** on branch, OR run release gate (`G7` / `T-005`) to merge `M0 + M1` into `main` first.
+  - Choose next action: proceed with **`M3` (Gemini Web File-Writing Compatibility, `T-013`–`T-014`)** on branch, OR run release gate (`G7` / `T-005`) to merge `M0 + M1 + M2` into `main` first.

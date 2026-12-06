@@ -6,7 +6,10 @@
     "session_idle_timeout": 1800,
     "max_output_chars": 50000,
     "stateless_http": true,
-    "keep_alive_timeout": 120
+    "keep_alive_timeout": 120,
+    "sync_command_soft_timeout": 12,
+    "max_concurrent_jobs": 8,
+    "max_job_log_bytes": 5242880
   },
   "tunnel": {
     "mode": "tailscale",

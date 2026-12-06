@@ -1,69 +1,21 @@
-"""Background job queue & long-running command manager (F-305)."""
+"""Background job queue & long-running command manager (F-305 / Milestone M2).
+
+Delegates lifecycle management, concurrent stream draining, process-tree
+termination, bounded log streaming, and orphan reconciliation to the shared
+`process_supervisor` subsystem.
+"""
 
 from __future__ import annotations
 
-import json
-import os
-import secrets
-import subprocess
-import threading
-import time
-from datetime import datetime
-from pathlib import Path
 from typing import Any, Literal
 
 from mcp.types import ToolAnnotations
 
-import platform_os as pos
+import process_supervisor
 import security
-
-BASE_DIR = Path(__file__).resolve().parent.parent
-LOGS_DIR = BASE_DIR / "logs"
-JOBS_FILE = LOGS_DIR / "jobs.json"
-
-_jobs_lock = threading.RLock()
-_running_procs: dict[str, subprocess.Popen] = {}
 
 RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 RW = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
-
-
-def _load_jobs() -> list[dict[str, Any]]:
-    data = security._read_json_retry(JOBS_FILE, [])
-    return data if isinstance(data, list) else []
-
-
-def _save_jobs(items: list[dict[str, Any]]) -> None:
-    security._write_json_atomic(JOBS_FILE, items[-50:])
-
-
-def _update_job(job_id: str, **fields: Any) -> None:
-    with _jobs_lock:
-        items = _load_jobs()
-        for it in items:
-            if it.get("id") == job_id:
-                it.update(fields)
-                break
-        _save_jobs(items)
-
-
-def _watch_job(job_id: str, proc: subprocess.Popen, log_fh) -> None:
-    rc = proc.wait()
-    try:
-        log_fh.close()
-    except OSError:
-        pass
-    with _jobs_lock:
-        _running_procs.pop(job_id, None)
-        items = _load_jobs()
-        for it in items:
-            if it.get("id") == job_id:
-                if it.get("status") != "stopped":
-                    it["status"] = "done" if rc == 0 else "failed"
-                it["exit_code"] = rc
-                it["finished_at"] = datetime.now().isoformat(timespec="seconds")
-                break
-        _save_jobs(items)
 
 
 def start_background_job(
@@ -72,94 +24,35 @@ def start_background_job(
     shell: str = "",
     cwd: str | None = None,
     label: str = "",
+    timeout: int = 900,
 ) -> dict[str, Any]:
-    """Launch a detached background command and stream stdout+stderr to logs/job_<id>.log."""
-    ok_cmd, reason = security.check_command(command)
-    if not ok_cmd:
-        raise ValueError(reason)
-
-    workdir = cwd or str(Path.home())
-    if not Path(workdir).is_dir():
-        raise ValueError(f"Working directory does not exist: {workdir}")
-
-    LOGS_DIR.mkdir(parents=True, exist_ok=True)
-    job_id = f"job_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
-    log_path = LOGS_DIR / f"{job_id}.log"
-
-    argv, norm_sh = pos.build_shell_argv(command, shell or None)
-    if pos.IS_WINDOWS and norm_sh == "powershell":
-        argv[-1] = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + argv[-1]
-
-    log_fh = log_path.open("w", encoding="utf-8", errors="replace")
-    proc = subprocess.Popen(
-        argv,
-        cwd=workdir,
-        stdout=log_fh,
-        stderr=subprocess.STDOUT,
-        env=pos.filter_subprocess_env(),
-        **pos.subprocess_popen_kwargs(detached=True, no_window=True),
+    """Launch a managed background command and stream stdout+stderr to logs/job_<id>.log."""
+    sup = process_supervisor.get_supervisor()
+    meta = sup.start_job(
+        command,
+        shell=shell,
+        cwd=cwd,
+        label=label,
+        hard_timeout=timeout,
+        check_security=True,
     )
-
-    meta = {
-        "id": job_id,
-        "label": label or command[:60],
-        "command": command,
-        "shell": norm_sh,
-        "cwd": workdir,
-        "pid": proc.pid,
-        "status": "running",
-        "exit_code": None,
-        "log_file": str(log_path),
-        "started_at": datetime.now().isoformat(timespec="seconds"),
-        "finished_at": None,
-    }
-    with _jobs_lock:
-        _running_procs[job_id] = proc
-        items = _load_jobs()
-        items.append(meta)
-        _save_jobs(items)
-
-    threading.Thread(target=_watch_job, args=(job_id, proc, log_fh), daemon=True).start()
-    security.audit_log("start_job", f"id={job_id} pid={proc.pid} cmd={command[:140]!r}")
+    security.audit_log("start_job", f"id={meta['id']} pid={meta.get('pid')} cmd={command[:140]!r}")
     return meta
 
 
 def list_all_jobs() -> list[dict[str, Any]]:
-    with _jobs_lock:
-        items = _load_jobs()
-        return list(reversed(items))
+    return process_supervisor.get_supervisor().list_jobs()
 
 
 def get_job_detail(job_id: str, tail_lines: int = 80) -> dict[str, Any] | None:
-    with _jobs_lock:
-        items = _load_jobs()
-        item = next((i for i in items if i.get("id") == job_id), None)
-    if not item:
-        return None
-    out = ""
-    log_path = Path(item.get("log_file", ""))
-    if log_path.exists():
-        try:
-            lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-            out = security.sanitize_output("\n".join(lines[-max(1, min(tail_lines, 500)) :]))
-        except OSError:
-            out = ""
-    return {**item, "output_tail": out}
+    return process_supervisor.get_supervisor().get_job_detail(job_id, tail_lines=tail_lines)
 
 
 def stop_background_job(job_id: str) -> tuple[bool, str]:
-    with _jobs_lock:
-        items = _load_jobs()
-        item = next((i for i in items if i.get("id") == job_id), None)
-    if not item:
-        return False, f"Job '{job_id}' not found."
-
-    pid = item.get("pid")
-    if pid:
-        pos.terminate_pid(int(pid), force=True)
-    _update_job(job_id, status="stopped", finished_at=datetime.now().isoformat(timespec="seconds"))
-    security.audit_log("stop_job", f"id={job_id} pid={pid}")
-    return True, f"Stopped job {job_id} (pid={pid})"
+    ok, msg = process_supervisor.get_supervisor().cancel_job(job_id)
+    if ok:
+        security.audit_log("stop_job", f"id={job_id}")
+    return ok, msg
 
 
 def register(mcp) -> None:
@@ -169,16 +62,17 @@ def register(mcp) -> None:
         shell: Literal["", "powershell", "cmd", "bash", "sh"] = "",
         cwd: str | None = None,
         label: str = "",
+        timeout: int = 900,
     ) -> str:
         """Start a long-running shell command in the background (non-blocking).
 
         Use get_job_output(job_id) to monitor progress and stop_job(job_id) to cancel.
         """
         try:
-            meta = start_background_job(command, shell=shell, cwd=cwd, label=label)
+            meta = start_background_job(command, shell=shell, cwd=cwd, label=label, timeout=timeout)
         except Exception as exc:
             return f"ERROR: {exc}"
-        return f"OK: started {meta['id']} (pid={meta['pid']})\nlog: {meta['log_file']}"
+        return f"OK: started {meta['id']} (status={meta['status']})\nlog: {meta['log_file']}"
 
     @mcp.tool(annotations=RO, structured_output=False)
     def get_job_output(job_id: str, tail_lines: int = 80) -> str:
@@ -199,13 +93,13 @@ def register(mcp) -> None:
         if not items:
             return "No background jobs recorded."
         rows = [
-            f"{j['id']}  [{j['status']:7s}]  pid={j.get('pid')}  {j.get('label', '')}"
+            f"{j['id']}  [{j['status']:9s}]  pid={j.get('pid')}  {j.get('label', '')}"
             for j in items[:30]
         ]
         return "\n".join(rows)
 
     @mcp.tool(annotations=RW, structured_output=False)
     def stop_job(job_id: str) -> str:
-        """Terminate a running background job by job_id."""
+        """Terminate a running or queued background job by job_id."""
         ok, msg = stop_background_job(job_id)
         return f"OK: {msg}" if ok else f"ERROR: {msg}"

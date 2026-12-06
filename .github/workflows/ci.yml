@@ -41,7 +41,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
-          "$VENV_PY" -m py_compile platform_os.py config.py security.py tailscale_manager.py watchdog.py admin.py server.py tool_registry.py tools/*.py tests/test_platform_os.py tests/test_tailscale_isolation.py tests/test_symlink_junction_containment.py tests/test_dns_rebinding.py
+          "$VENV_PY" -m py_compile platform_os.py config.py security.py tailscale_manager.py process_supervisor.py watchdog.py admin.py server.py tool_registry.py tools/*.py tests/test_platform_os.py tests/test_tailscale_isolation.py tests/test_process_supervisor.py tests/test_symlink_junction_containment.py tests/test_dns_rebinding.py
 
       - name: Run platform_os tests
         shell: bash
@@ -54,6 +54,12 @@ jobs:
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
           "$VENV_PY" tests/test_tailscale_isolation.py
+
+      - name: Run Process Supervisor tests
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
+          "$VENV_PY" tests/test_process_supervisor.py
 
       - name: Verify Linux scripts & POSIX guardrails
         if: runner.os == 'Linux'

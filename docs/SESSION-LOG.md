@@ -38,3 +38,24 @@
   - `tests/test_platform_os.py`: `PASS` (`Failures: 0`, `exit 0`)
   - *Scope note:* Linux runtime (`start.sh` + Linux Tailscale CLI) was not executed in this Windows session and awaits CI / Linux test.
 - **Handoff Notes:** `M1` is complete and verified on `phase1-security-hardening`. Ready for user decision: continue to **`M2` (Process Supervisor)** or merge/release **`M0 + M1`** (`T-005`).
+
+## 2026-12-06 — Session 3: Milestone M2 Implementation & Verification (Process Supervisor)
+- **Focus:** Implement and verify `M2` (`INC-002`, `INC-003`, `INC-006`, `T-009`–`T-012`) using one shared async Process Supervisor subsystem.
+- **Defects Caught & Fixed During M2 Verification:**
+  1. `process_supervisor.py`: `_ManagedJob.lock` used a non-reentrant `threading.Lock()`, causing self-deadlock when `_run_managed_job()` and `snapshot_dict()` called `meta_dict()` while holding the lock. Fixed with `threading.RLock()` and `_meta_dict_unlocked()`, keeping `notify_done()` outside lock scope.
+  2. `platform_os.py`: `filter_subprocess_env()` omitted `PATHEXT` (and standard non-secret Windows OS vars like `COMSPEC`, `SYSTEMDRIVE`, `OS`, `PROGRAMFILES`), causing PowerShell subprocesses on Windows to silently skip native `.exe` invocations (e.g., `.venv\Scripts\python.exe`). Added safe non-secret OS runtime keys to `_SAFE_ENV_VARS`.
+- **Completed & Verified:**
+  - Created `process_supervisor.py` with Windows Job Objects (`KILL_ON_JOB_CLOSE`), POSIX process-group `SIGTERM`→`SIGKILL` escalation, concurrent pipe draining with incremental UTF-8 decoder & bounded log cap, seek-based `tail_log_file()`, 6 standardized job states, semaphore concurrency caps, and startup `reconcile_orphans()`.
+  - Updated `config.py` / `config.example.json` (`sync_command_soft_timeout=12`, `max_concurrent_jobs=8`, `max_job_log_bytes=5242880`), converted `server.run_command` to `async` soft-timeout handoff, routed `tools/jobs.py` and `watchdog.execute_task_with_security` through `process_supervisor`, removed duplicate dead `_exec_scheduled_task` in `watchdog.py`, and updated `web/app.js` to show Stop for `queued` jobs.
+  - Created isolated suite `tests/test_process_supervisor.py` (`23/23 PASS`) and wired into `.github/workflows/ci.yml`.
+- **Verification Evidence (`D:\jalal\Gemini-PC-Agent\.venv\Scripts\python.exe` in `wt-phase1`):**
+  - `py_compile` (39 files): `39/39 PASS` (`exit 0`)
+  - `tests/test_process_supervisor.py`: `23/23 PASS` (`exit 0`)
+  - `tests/test_tailscale_isolation.py`: `43/43 PASS` (`exit 0`)
+  - `tests/test_phase0_security.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_symlink_junction_containment.py`: `14/14 PASS` (`exit 0`)
+  - `tests/test_dns_rebinding.py`: `27/27 PASS` (`exit 0`)
+  - `tests/test_phase8_context.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_platform_os.py`: `PASS` (`Failures: 0`, `exit 0`)
+  - *Scope note:* Linux runtime execution has not been re-run in this Windows session.
+- **Handoff Notes:** `M2` is complete and verified on `phase1-security-hardening`. Ready for user decision: proceed to **`M3` (Gemini Web File-Writing Compatibility)** or merge/release **`M0 + M1 + M2`** (`T-005`).

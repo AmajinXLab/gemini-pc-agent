@@ -53,6 +53,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_output_chars": 50000,
         "stateless_http": True,
         "keep_alive_timeout": 120,
+        "sync_command_soft_timeout": 12,
+        "max_concurrent_jobs": 8,
+        "max_job_log_bytes": 5242880,
     },
     "tunnel": {
         "mode": "tailscale",  # tailscale | cloudflare | none
@@ -158,6 +161,24 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
     server["port"] = server_port
     tunnel["target_port"] = target_port
     admin["port"] = admin_port
+
+    try:
+        soft_t = int(server.get("sync_command_soft_timeout", 12))
+    except (TypeError, ValueError):
+        soft_t = 12
+    server["sync_command_soft_timeout"] = max(1, min(soft_t, 60))
+
+    try:
+        max_jobs = int(server.get("max_concurrent_jobs", 8))
+    except (TypeError, ValueError):
+        max_jobs = 8
+    server["max_concurrent_jobs"] = max(1, min(max_jobs, 64))
+
+    try:
+        max_log_b = int(server.get("max_job_log_bytes", 5242880))
+    except (TypeError, ValueError):
+        max_log_b = 5242880
+    server["max_job_log_bytes"] = max(65536, min(max_log_b, 52428800))
 
     if tunnel.get("mode") not in ("tailscale", "cloudflare", "none"):
         tunnel["mode"] = "tailscale"

@@ -177,12 +177,13 @@ Phase 0 implementation is complete only when all 14 criteria pass 100% in isolat
 
 ---
 
-### Phase 2 — Process Supervisor & Non-Blocking Execution
+### Phase 2 — Process Supervisor & Non-Blocking Execution (`M2`)
 
 - **Priority:** Critical (`P0`)
 - **Addresses:** `INC-002`, `INC-003`, `INC-006`
-- **Dependency:** Phase 0
-- **Primary Components:** Shared Process Supervisor (new), MCP server command runner, background job manager, Watchdog scheduler, OS process helpers, Admin Dashboard Jobs/Tasks views
+- **Current Status:** **IMPLEMENTED & VERIFIED ON BRANCH `phase1-security-hardening` (`23/23 PASS` isolated suite in `tests/test_process_supervisor.py`; pending merge to `main`)**
+- **Dependency:** Phase 0 (`M0`)
+- **Primary Components:** `process_supervisor.py` (new), `config.py` / `config.example.json`, `platform_os.py` (`_SAFE_ENV_VARS`), `server.py` (`async run_command`), `tools/jobs.py`, `watchdog.py`, `web/app.js`
 
 **Scope:**
 

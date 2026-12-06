@@ -1053,7 +1053,7 @@
         $("jobOutPre").textContent = d.output_tail || "(no output yet)";
       });
       td3.appendChild(vBtn);
-      if (j.status === "running") {
+      if (j.status === "running" || j.status === "queued") {
         const sBtn = document.createElement("button");
         sBtn.className = "btn-mini";
         sBtn.textContent = "Stop";

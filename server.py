@@ -29,6 +29,7 @@ from typing import Any, Literal
 import agent_brain
 import config as cfg
 import platform_os as pos
+import process_supervisor
 import security
 
 pos.ensure_display_env()
@@ -321,18 +322,21 @@ def _require_session() -> None:
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True),
     structured_output=False,
 )
-def run_command(
+async def run_command(
     command: str,
     shell: Literal["", "powershell", "cmd", "bash", "sh"] = "",
     timeout: int = COMMAND_TIMEOUT_DEFAULT,
     cwd: str | None = None,
 ) -> str:
-    """Execute a shell command on this PC and return stdout, stderr and exit code.
+    """Execute a shell command on this PC via Process Supervisor.
+
+    If execution exceeds `server.sync_command_soft_timeout`, returns a tracked `job_id`
+    and partial output cleanly while the command continues in the background.
 
     Args:
         command: The command line to run.
         shell: Optional shell ("powershell"/"cmd" on Windows; "bash"/"sh" on Linux; empty = OS default).
-        timeout: Seconds to wait before killing the process (max 900).
+        timeout: Hard timeout in seconds before terminating the process tree (max 900).
         cwd: Optional working directory.
     """
     timeout = max(5, min(int(timeout), COMMAND_TIMEOUT_MAX))
@@ -340,39 +344,56 @@ def run_command(
     if not Path(workdir).is_dir():
         return f"ERROR: working directory does not exist: {workdir}"
 
-    argv, norm_sh = pos.build_shell_argv(command, shell or None)
-    if pos.IS_WINDOWS and norm_sh == "powershell":
-        argv[-1] = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + argv[-1]
-    _log("run_command", f"shell={norm_sh} cwd={workdir} cmd={command!r}")
-
-    started = time.time()
+    c = cfg.load()
     try:
-        proc = subprocess.run(
-            argv,
+        soft_timeout = max(1, min(int((c.get("server") or {}).get("sync_command_soft_timeout", 12)), 60))
+    except (TypeError, ValueError):
+        soft_timeout = 12
+
+    _log("run_command", f"shell={shell or pos.default_shell()} cwd={workdir} cmd={command!r}")
+    sup = process_supervisor.get_supervisor()
+    try:
+        meta = sup.start_job(
+            command,
+            shell=shell,
             cwd=workdir,
-            capture_output=True,
-            timeout=timeout,
-            env=pos.filter_subprocess_env(),
-            **pos.subprocess_popen_kwargs(no_window=True),
+            label=f"cmd:{command[:50]}",
+            hard_timeout=timeout,
+            check_security=True,
         )
-    except subprocess.TimeoutExpired as exc:
-        out = security.sanitize_output((exc.stdout or b"").decode("utf-8", "replace"))
-        err = security.sanitize_output((exc.stderr or b"").decode("utf-8", "replace"))
-        return (
-            f"TIMEOUT after {timeout}s (process killed)\n"
-            f"--- stdout ---\n{_clip(out)}\n--- stderr ---\n{_clip(err)}"
-        )
-    except Exception as exc:  # pragma: no cover
+    except Exception as exc:
         return f"ERROR: failed to launch command: {exc}"
 
-    elapsed = time.time() - started
-    out = security.sanitize_output(proc.stdout.decode("utf-8", "replace"))
-    err = security.sanitize_output(proc.stderr.decode("utf-8", "replace"))
+    job_id = meta["id"]
+    wait_window = float(soft_timeout) if timeout > soft_timeout else float(timeout + 3)
+    snap = await sup.wait_job_async(job_id, timeout=wait_window)
+    if not snap:
+        return f"ERROR: job snapshot missing for {job_id}"
+
+    status = snap.get("status", "unknown")
+    if status in process_supervisor.TERMINAL_STATES:
+        if status == "timed_out":
+            return (
+                f"TIMEOUT after {timeout}s (process tree killed)\n"
+                f"job_id: {job_id}\n"
+                f"--- stdout ---\n{_clip(snap.get('stdout', ''))}\n"
+                f"--- stderr ---\n{_clip(snap.get('stderr', ''))}"
+            )
+        return (
+            f"exit_code: {snap.get('exit_code')}\n"
+            f"elapsed: {float(snap.get('elapsed', 0.0)):.2f}s\n"
+            f"--- stdout ---\n{_clip(snap.get('stdout', ''))}\n"
+            f"--- stderr ---\n{_clip(snap.get('stderr', ''))}"
+        )
+
+    partial = snap.get("output_tail") or ""
     return (
-        f"exit_code: {proc.returncode}\n"
-        f"elapsed: {elapsed:.2f}s\n"
-        f"--- stdout ---\n{_clip(out)}\n"
-        f"--- stderr ---\n{_clip(err)}"
+        f"RUNNING_IN_BACKGROUND (soft timeout {soft_timeout}s reached; hard timeout {timeout}s)\n"
+        f"job_id: {job_id}\n"
+        f"status: {status}\n"
+        f"pid: {snap.get('pid')}\n"
+        f"Use get_job_output('{job_id}') to monitor progress/final output or stop_job('{job_id}') to cancel.\n"
+        f"--- partial output ---\n{_clip(partial)}"
     )
 
 
