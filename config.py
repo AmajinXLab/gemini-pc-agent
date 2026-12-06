@@ -47,6 +47,7 @@ APP_VERSION = get_app_version()
 DEFAULT_CONFIG: dict[str, Any] = {
     "version": SCHEMA_VERSION,
     "server": {
+        "name": "",
         "host": "127.0.0.1",
         "port": 8767,
         "session_idle_timeout": 1800,
@@ -149,6 +150,12 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
 
     # Admin dashboard must NEVER bind externally.
     admin["host"] = "127.0.0.1"
+
+    raw_srv_name = server.get("name", "")
+    clean_srv_name = "".join(
+        ch for ch in str(raw_srv_name or "").strip() if ch not in "\r\n\t" and ord(ch) >= 32
+    )[:64]
+    server["name"] = clean_srv_name
 
     server_port = int(server.get("port", 8767))
     target_port = int(tunnel.get("target_port", server_port))
@@ -578,3 +585,14 @@ def get_recovery_info() -> dict[str, Any] | None:
         "corrupt_path": cfg.get("_recovery_corrupt_path"),
         "timestamp": cfg.get("_recovery_timestamp"),
     }
+
+
+def get_node_name(config_data: dict[str, Any] | None = None) -> str:
+    """Return configured `server.name` or OS-specific default (`WindowsPCAgent` / `LinuxPCAgent`)."""
+    c = config_data if config_data is not None else load()
+    raw = str((c.get("server") or {}).get("name", "") or "").strip()
+    if raw:
+        clean = "".join(ch for ch in raw if ch not in "\r\n\t" and ord(ch) >= 32)[:64]
+        if clean:
+            return clean
+    return pos.default_server_name()

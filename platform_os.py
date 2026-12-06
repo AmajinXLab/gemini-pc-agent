@@ -27,6 +27,39 @@ IS_WINDOWS = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
 IS_MACOS = sys.platform == "darwin"
 
+
+def os_family() -> str:
+    """Return canonical lowercase platform family ('windows', 'linux', 'macos', or 'other')."""
+    if IS_WINDOWS:
+        return "windows"
+    if IS_LINUX:
+        return "linux"
+    if IS_MACOS:
+        return "macos"
+    return "other"
+
+
+def os_label() -> str:
+    """Return human-readable OS label for diagnostics and UI."""
+    if IS_WINDOWS:
+        return "Windows"
+    if IS_LINUX:
+        return "Linux"
+    if IS_MACOS:
+        return "macOS"
+    return sys.platform or "Unknown"
+
+
+def default_server_name() -> str:
+    """Return default MCP/Dashboard node identity for the active platform."""
+    if IS_WINDOWS:
+        return "WindowsPCAgent"
+    if IS_LINUX:
+        return "LinuxPCAgent"
+    if IS_MACOS:
+        return "MacOSPCAgent"
+    return "PCAgent"
+
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
@@ -979,8 +1012,95 @@ def _linux_xdg_autostart_path() -> Path:
     return Path.home() / ".config" / "autostart" / "gemini-pc-agent.desktop"
 
 
+def _systemd_quote(value: str | Path) -> str:
+    """Quote a filesystem path for systemd ExecStart / WorkingDirectory directives."""
+    raw = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{raw}"'
+
+
+def _atomic_write_utf8(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.remove(tmp_name)
+            except OSError:
+                pass
+
+
+def build_linux_systemd_unit(base_dir: Path, python_exe: Path | None = None) -> str:
+    """Build user-systemd unit content with quoted paths and pre-start runtime.json sync."""
+    base = Path(base_dir).resolve()
+    py = Path(python_exe) if python_exe is not None else venv_python(base, windowed=False)
+    wd_script = base / "watchdog.py"
+    return (
+        "[Unit]\n"
+        "Description=Gemini PC Agent Watchdog\n"
+        "After=network-online.target\n"
+        "Wants=network-online.target\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"WorkingDirectory={_systemd_quote(base)}\n"
+        f"ExecStartPre={_systemd_quote(py)} {_systemd_quote(wd_script)} --sync-runtime\n"
+        f"ExecStart={_systemd_quote(py)} {_systemd_quote(wd_script)}\n"
+        "Restart=on-failure\n"
+        "RestartSec=5\n\n"
+        "[Install]\n"
+        "WantedBy=default.target\n"
+    )
+
+
+def build_linux_xdg_desktop(base_dir: Path, python_exe: Path | None = None) -> str:
+    """Build XDG desktop autostart entry with quoted paths and runtime.json sync."""
+    base = Path(base_dir).resolve()
+    start_sh = base / "start.sh"
+    if start_sh.exists():
+        exec_line = f"/usr/bin/env bash {_systemd_quote(start_sh)}"
+    else:
+        py = Path(python_exe) if python_exe is not None else venv_python(base, windowed=False)
+        wd_script = base / "watchdog.py"
+        exec_line = (
+            f'/bin/sh -c "{str(py)} {str(wd_script)} --sync-runtime && '
+            f'exec {str(py)} {str(wd_script)}"'
+        )
+    return (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=Gemini PC Agent\n"
+        f"Exec={exec_line}\n"
+        f"Path={str(base)}\n"
+        "Terminal=false\n"
+        "X-GNOME-Autostart-enabled=true\n"
+    )
+
+
+def linux_linger_status(user: str | None = None) -> str:
+    """Read-only check of systemd user linger state ('yes' | 'no' | 'unknown')."""
+    if IS_WINDOWS or not shutil.which("loginctl"):
+        return "unknown"
+    target_user = user or os.environ.get("USER", "").strip()
+    cmd = ["loginctl", "show-user"]
+    if target_user:
+        cmd.append(target_user)
+    cmd.extend(["-p", "Linger", "--value"])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        if proc.returncode == 0:
+            val = proc.stdout.strip().lower()
+            if val in ("yes", "no"):
+                return val
+    except Exception:
+        pass
+    return "unknown"
+
+
 def autostart_status(base_dir: Path) -> dict[str, Any]:
-    """Return {"enabled": bool, "path": str, "backend": str} for current OS."""
+    """Return {"enabled": bool, "path": str, "backend": str, ...} for current OS."""
     if IS_WINDOWS:
         p = _windows_autostart_path()
         return {"enabled": p.exists(), "path": str(p), "backend": "windows_startup"}
@@ -999,14 +1119,19 @@ def autostart_status(base_dir: Path) -> dict[str, Any]:
             enabled = proc.returncode == 0 and proc.stdout.strip() == "enabled"
         except Exception:
             enabled = unit.exists() and wants.exists()
-        return {"enabled": enabled, "path": str(unit), "backend": "systemd_user"}
+        return {
+            "enabled": enabled,
+            "path": str(unit),
+            "backend": "systemd_user",
+            "linger": linux_linger_status(),
+        }
 
     desktop = _linux_xdg_autostart_path()
     return {"enabled": desktop.exists(), "path": str(desktop), "backend": "xdg_autostart"}
 
 
 def set_autostart(base_dir: Path, enabled: bool) -> dict[str, Any]:
-    """Enable or disable OS login autostart cleanly."""
+    """Enable or disable OS login autostart cleanly without stopping active services."""
     base = Path(base_dir).resolve()
     if IS_WINDOWS:
         script = str(base / "install-autostart.ps1")
@@ -1028,47 +1153,44 @@ def set_autostart(base_dir: Path, enabled: bool) -> dict[str, Any]:
         unit = _linux_systemd_unit_path()
         unit.parent.mkdir(parents=True, exist_ok=True)
         if enabled:
-            py = venv_python(base, windowed=False)
-            content = (
-                "[Unit]\n"
-                "Description=Gemini PC Agent Watchdog\n"
-                "After=network-online.target\n\n"
-                "[Service]\n"
-                "Type=simple\n"
-                f"WorkingDirectory={base}\n"
-                f"ExecStart={py} {base / 'watchdog.py'}\n"
-                "Restart=on-failure\n"
-                "RestartSec=5\n\n"
-                "[Install]\n"
-                "WantedBy=default.target\n"
-            )
-            unit.write_text(content, encoding="utf-8")
+            content = build_linux_systemd_unit(base)
+            _atomic_write_utf8(unit, content)
             subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, timeout=10)
-            proc = subprocess.run(["systemctl", "--user", "enable", "--now", "gemini-pc-agent.service"], capture_output=True, text=True, timeout=10)
+            proc = subprocess.run(
+                ["systemctl", "--user", "enable", "gemini-pc-agent.service"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
             st = autostart_status(base)
-            return {"ok": proc.returncode == 0 and st["enabled"], "error": proc.stderr.strip(), **st}
+            return {
+                "ok": proc.returncode == 0 and bool(st["enabled"]),
+                "error": proc.stderr.strip(),
+                "note": "Autostart enabled; active running services were untouched.",
+                **st,
+            }
         else:
-            subprocess.run(["systemctl", "--user", "disable", "--now", "gemini-pc-agent.service"], capture_output=True, timeout=10)
+            # Never pass --now and never invoke stop: disabling autostart must not interrupt live sessions.
+            subprocess.run(
+                ["systemctl", "--user", "disable", "gemini-pc-agent.service"],
+                capture_output=True,
+                timeout=10,
+            )
             if unit.exists():
                 unit.unlink()
             subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, timeout=10)
             st = autostart_status(base)
-            return {"ok": not st["enabled"], "error": "", **st}
+            return {
+                "ok": not st["enabled"],
+                "error": "",
+                "note": "Autostart disabled; active services and runtime data were preserved.",
+                **st,
+            }
 
     desktop = _linux_xdg_autostart_path()
     desktop.parent.mkdir(parents=True, exist_ok=True)
     if enabled:
-        py = venv_python(base, windowed=False)
-        content = (
-            "[Desktop Entry]\n"
-            "Type=Application\n"
-            "Name=Gemini PC Agent\n"
-            f"Exec={py} {base / 'watchdog.py'}\n"
-            f"Path={base}\n"
-            "Terminal=false\n"
-            "X-GNOME-Autostart-enabled=true\n"
-        )
-        desktop.write_text(content, encoding="utf-8")
+        _atomic_write_utf8(desktop, build_linux_xdg_desktop(base))
     elif desktop.exists():
         desktop.unlink()
     st = autostart_status(base)

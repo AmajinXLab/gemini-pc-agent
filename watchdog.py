@@ -295,27 +295,73 @@ def write_state(**kw) -> None:
 
 
 def read_runtime() -> dict:
-    """Read runtime.json written by start.ps1.
+    """Read runtime.json written by start script or synced from config.json.
 
-    WMI-spawned processes do not inherit environment variables, so the config
-    is passed through a file instead.
+    WMI-spawned / systemd-spawned processes may not inherit shell environment variables,
+    so runtime configuration is synchronized into logs/runtime.json.
     """
-    cfg = {
-        "mode": "tailscale",
-        "target": None,
+    try:
+        c = cfg.load()
+    except Exception:
+        c = {}
+    srv = (c.get("server") or {}) if isinstance(c, dict) else {}
+    tun = (c.get("tunnel") or {}) if isinstance(c, dict) else {}
+    adm = (c.get("admin") or {}) if isinstance(c, dict) else {}
+    rt_cfg = {
+        "mode": str(tun.get("mode", "tailscale") or "tailscale"),
+        "expose": str(tun.get("expose", "public") or "public"),
+        "https_port": tun.get("https_port", 443),
+        "force_overwrite": bool(tun.get("force_overwrite", False)),
+        "target": tun.get("target_port", srv.get("port", DEFAULT_PORT)),
         "token": "",
-        "port": DEFAULT_PORT,
-        "https_port": 443,
-        "force_overwrite": False,
-        "admin_enabled": True,
-        "admin_port": 8768,
+        "port": srv.get("port", DEFAULT_PORT),
+        "admin_enabled": bool(adm.get("enabled", True)),
+        "admin_port": adm.get("port", 8768),
     }
     try:
         data = json.loads(RUNTIME.read_text(encoding="utf-8-sig"))
-        cfg.update({k: v for k, v in data.items() if v is not None})
+        rt_cfg.update({k: v for k, v in data.items() if v is not None})
     except (OSError, ValueError):
         pass
-    return cfg
+    return rt_cfg
+
+
+def sync_runtime_from_config(base_dir: Path | None = None) -> dict:
+    """Refresh logs/runtime.json atomically from config.json + token file without logging secrets."""
+    root = Path(base_dir).resolve() if base_dir is not None else BASE
+    logs_dir = root / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    runtime_path = RUNTIME if base_dir is None else (logs_dir / "runtime.json")
+
+    c = cfg.load(force=True)
+    srv = (c.get("server") or {}) if isinstance(c, dict) else {}
+    tun = (c.get("tunnel") or {}) if isinstance(c, dict) else {}
+    adm = (c.get("admin") or {}) if isinstance(c, dict) else {}
+    auth = (c.get("auth") or {}) if isinstance(c, dict) else {}
+
+    token_name = str(auth.get("token_file", "secret-token.txt") or "secret-token.txt")
+    token_path = root / token_name
+    token_val = ""
+    if bool(auth.get("enabled", True)) and token_path.is_file():
+        try:
+            token_val = token_path.read_text(encoding="utf-8-sig").strip()
+        except OSError:
+            token_val = ""
+
+    srv_port = int(srv.get("port", DEFAULT_PORT) or DEFAULT_PORT)
+    rt = {
+        "mode": str(tun.get("mode", "tailscale") or "tailscale"),
+        "expose": str(tun.get("expose", "public") or "public"),
+        "https_port": int(tun.get("https_port", 443) or 443),
+        "force_overwrite": bool(tun.get("force_overwrite", False)),
+        "target": int(tun.get("target_port", srv_port) or srv_port),
+        "token": token_val,
+        "port": srv_port,
+        "admin_enabled": bool(adm.get("enabled", True)),
+        "admin_port": int(adm.get("port", 8768) or 8768),
+    }
+    security._write_json_atomic(runtime_path, rt)
+    return rt
 
 
 def spawn_server(port: int) -> subprocess.Popen:
@@ -821,4 +867,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if "--sync-runtime" in sys.argv[1:]:
+        sync_runtime_from_config()
+        sys.exit(0)
     sys.exit(main())

@@ -204,9 +204,10 @@
     const circ = 2 * Math.PI * r;
     const offset = circ * (1 - freePct / 100);
 
-    const tabsHtml = keys.map((k) =>
-      `<button type="button" class="disk-tab-btn${k === state.selectedDrive ? " active" : ""}" data-drive="${k}">${k}: Drive</button>`
-    ).join("");
+    const tabsHtml = keys.map((k) => {
+      const label = k.startsWith("/") ? k : `${k}: Drive`;
+      return `<button type="button" class="disk-tab-btn${k === state.selectedDrive ? " active" : ""}" data-drive="${k}">${label}</button>`;
+    }).join("");
 
     diskBox.innerHTML =
       `<div class="disk-tabs" role="tablist">${tabsHtml}</div>` +
@@ -226,7 +227,7 @@
       `</div>` +
       `</div>` +
       `<div class="disk-mobile-info">` +
-      `<div class="disk-mob-title">Drive ${state.selectedDrive}:\\</div>` +
+      `<div class="disk-mob-title">${state.selectedDrive.startsWith("/") ? `Mount ${state.selectedDrive}` : `Drive ${state.selectedDrive}:\\`}</div>` +
       `<div class="disk-mob-sub">${freeGb} GB free of ${totalGb} GB total</div>` +
       `</div>` +
       `</div>` +
@@ -244,6 +245,61 @@
     });
   }
 
+  function formatAutostartBackend(backend) {
+    if (backend === "windows_startup") return "Windows Startup";
+    if (backend === "systemd_user") return "systemd --user";
+    if (backend === "xdg_autostart") return "XDG Autostart";
+    return backend || "OS Autostart";
+  }
+
+  function applyNodeUi(node, autostart) {
+    if (!node) return;
+    const backend = (autostart && autostart.backend) || (node.autostart && node.autostart.backend) || (node.capabilities && node.capabilities.autostart_backend);
+    const backendLabel = formatAutostartBackend(backend);
+    state.autostartBackendLabel = backendLabel;
+    state.nodePlatform = node.platform || "windows";
+
+    if (node.name) {
+      document.title = `${node.name} — Admin Dashboard`;
+    }
+    if ($("nodeIdentitySub")) {
+      $("nodeIdentitySub").textContent = `${node.name || "PC Agent"} · ${node.os_label || node.platform || ""} · v${node.version || "—"}`;
+    }
+    const autoWrap = $("autostartToggle") && $("autostartToggle").closest("label");
+    if (autoWrap) {
+      autoWrap.title = `Start automatically on login (${backendLabel})`;
+    }
+    if ($("nodeMetaBar")) {
+      const caps = node.capabilities || {};
+      const capItems = [
+        ["UIA", !!caps.uia],
+        ["Screen", !!caps.screenshot],
+        ["Clipboard", !!caps.clipboard],
+        ["Input", !!caps.mouse_keyboard],
+        ["Windows", !!caps.window_management],
+        ["Browser", !!caps.browser],
+      ].map(([lbl, ok]) => `${lbl}:${ok ? "on" : "off"}`).join(" · ");
+      $("nodeMetaBar").textContent =
+        `Node: ${node.name || "—"} (${node.os_label || node.platform || "—"} / ${node.display_server || "—"})` +
+        ` · v${node.version || "—"} · Jobs: ${node.active_jobs ?? 0} · ${backendLabel} · ${capItems}`;
+    }
+
+    const isWin = (node.platform || "windows") === "windows";
+    if ($("tskCmd")) {
+      $("tskCmd").placeholder = isWin ? "PowerShell command" : "Bash command";
+    }
+    if ($("scopeProjects")) {
+      $("scopeProjects").placeholder = isWin
+        ? "C:\\Projects\\WebApp\nC:\\Projects\\Notes"
+        : "/home/user/projects/webapp\n/home/user/notes";
+    }
+    if ($("secAllowlist")) {
+      $("secAllowlist").placeholder = isWin
+        ? "C:\\Projects\\MyApp\nC:\\Users\\PC\\Documents"
+        : "/home/user/projects/myapp\n/home/user/documents";
+    }
+  }
+
   // --- Render status & system ---
   function renderStatus(data) {
     const mcpOk = data.mcp_health && data.mcp_health.ok;
@@ -252,7 +308,9 @@
     $("statMcp").className = "card-val " + (mcpOk ? "ok-txt" : "err-txt");
     const vis = mcpData.tools_visible != null ? `${mcpData.tools_visible}/${mcpData.tools}` : (mcpData.tools ?? "—");
     $("statMcpMeta").textContent = `Port ${data.config_summary.server_port} · Active ${vis} · mcp ${mcpData.mcp_version ?? "—"}`;
-    if ($("statMcpToolsPill")) $("statMcpToolsPill").textContent = `${mcpData.tools ?? 54} Tools`;
+    const toolCnt = mcpData.tools_visible ?? mcpData.tools ?? "—";
+    if ($("statMcpToolsPill")) $("statMcpToolsPill").textContent = `${toolCnt} Tools`;
+    applyNodeUi(data.node, data.autostart);
 
     $("statWatchdog").textContent = data.watchdog_alive ? "Active" : "Stale";
     $("statWatchdog").className = "card-val " + (data.watchdog_alive ? "ok-txt" : "err-txt");
@@ -539,6 +597,14 @@
       b.className = "badge " + (t.read_only ? "ok-bg" : "warn-bg");
       b.textContent = t.read_only ? "Read-only" : "Destructive";
       tdType.appendChild(b);
+      if (t.available === false) {
+        const ub = document.createElement("span");
+        ub.className = "badge muted";
+        ub.style.marginLeft = "6px";
+        ub.textContent = "Unavailable";
+        ub.title = t.unavailable_reason || "Unavailable on this host OS/session";
+        tdType.appendChild(ub);
+      }
 
       const tdCalls = document.createElement("td");
       tdCalls.textContent = String(t.calls_7d ?? 0);
@@ -1515,7 +1581,8 @@
       } else {
         $("autostartLabel").textContent = "Autostart";
         if ($("statAutoPill")) $("statAutoPill").textContent = d.enabled ? "Auto ON" : "Auto OFF";
-        showToast(`Windows Autostart: ${d.enabled ? "ENABLED" : "DISABLED"}`);
+        const backendLbl = state.autostartBackendLabel || formatAutostartBackend(d.backend);
+        showToast(`${backendLbl}: ${d.enabled ? "ENABLED" : "DISABLED"}`);
       }
     } catch {
       ev.target.checked = !enabled;

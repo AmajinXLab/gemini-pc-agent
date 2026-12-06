@@ -1,6 +1,7 @@
 {
   "version": 1,
   "server": {
+    "name": "",
     "host": "127.0.0.1",
     "port": 8767,
     "session_idle_timeout": 1800,

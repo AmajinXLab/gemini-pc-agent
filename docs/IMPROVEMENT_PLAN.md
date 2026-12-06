@@ -235,12 +235,13 @@ Phase 0 implementation is complete only when all 14 criteria pass 100% in isolat
 
 ---
 
-### Phase 4 — Linux Parity & Multi-Node Support
+### Phase 4 — Linux Parity & Multi-Node Support (`M4`)
 
 - **Priority:** High (`P1`)
 - **Addresses:** `INC-005`
-- **Dependency:** Phase 0–3
-- **Primary Components:** MCP server, OS abstraction layer, configuration loader, Admin Dashboard backend & frontend, startup & Linux autostart installer scripts
+- **Current Status:** **IMPLEMENTED & VERIFIED ON BRANCH `phase1-security-hardening` (`tests/test_linux_parity.py` `FAILS=0`, isolated; pending merge to `main`)**
+- **Dependency:** Phase 0–3 (`M0`–`M3`)
+- **Primary Components:** `capabilities.py` (new), `platform_os.py`, `config.py` / `config.example.json`, `watchdog.py` (`--sync-runtime`), `server.py`, `tools/context_tools.py`, `admin.py`, `web/index.html`, `web/i18n.js`, `web/app.js`, `install-autostart.sh` (new), `start.sh`, `tests/test_linux_parity.py`
 
 **Scope:**
 

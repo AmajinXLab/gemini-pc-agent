@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import agent_brain
+import capabilities
 import config as cfg
 import file_io
 import platform_os as pos
@@ -119,7 +120,13 @@ class PolicyFastMCP(FastMCP):
             tools.extend(ext_tools)
         except Exception:
             pass
-        return [t for t in tools if security.effective_policy(t.name) != "deny"]
+        caps = capabilities.get_platform_capabilities()
+        return [
+            t
+            for t in tools
+            if security.effective_policy(t.name) != "deny"
+            and capabilities.is_tool_available(t.name, caps)[0]
+        ]
 
     async def list_resources(self):
         """List resources, filtered by security policy."""
@@ -145,6 +152,12 @@ class PolicyFastMCP(FastMCP):
         if policy == "deny":
             security.audit_log("policy_denied", f"tool={name}")
             raise ToolError(f"ERROR: Tool '{name}' is blocked by security policy (deny).")
+
+        # 2a. Central platform capability check (M4)
+        ok_cap, reason_cap = capabilities.is_tool_available(name)
+        if not ok_cap:
+            security.audit_log("capability_blocked", f"tool={name} reason={reason_cap}")
+            raise ToolError(f"ERROR: {reason_cap}")
 
         # 2b. Access Scope enforcement: full / project / app / combined (F-602)
         ok_sc, reason_sc, args = security.check_access_scope(name, args)
@@ -224,12 +237,13 @@ class PolicyFastMCP(FastMCP):
 
 
 _SRV_CFG = cfg.load().get("server", {})
+SERVER_NAME = cfg.get_node_name()
 STATELESS_HTTP = bool(_SRV_CFG.get("stateless_http", True))
 SESSION_IDLE_TIMEOUT = float(_SRV_CFG.get("session_idle_timeout", 1800) or 1800)
 KEEP_ALIVE_TIMEOUT = max(15, int(_SRV_CFG.get("keep_alive_timeout", 120) or 120))
 
 mcp = PolicyFastMCP(
-    name="WindowsPCAgent",
+    name=SERVER_NAME,
     instructions=agent_brain.build_mcp_instructions(),
     host=HOST,
     port=PORT,
@@ -1322,14 +1336,37 @@ def build_app() -> Starlette:
     sse_app = mcp.sse_app()
 
     async def health(_request: Request) -> JSONResponse:
+        caps = capabilities.get_platform_capabilities()
+        try:
+            active_jobs = sum(
+                1
+                for j in process_supervisor.get_supervisor().list_jobs()
+                if j.get("status") in ("queued", "running")
+            )
+        except Exception:
+            active_jobs = 0
+        node = capabilities.build_node_summary(BASE_DIR, active_jobs=active_jobs, caps=caps)
+        all_names = list(mcp._tool_manager._tools)
+        tools_avail = sum(1 for t in all_names if capabilities.is_tool_available(t, caps)[0])
+        tools_vis = sum(
+            1
+            for t in all_names
+            if security.effective_policy(t) != "deny" and capabilities.is_tool_available(t, caps)[0]
+        )
         return JSONResponse(
             {
                 "status": "ok",
-                "server": "WindowsPCAgent",
+                "server": node["name"],
+                "version": node["version"],
+                "platform": node["platform"],
+                "display_server": node["display_server"],
+                "node": node,
                 "transports": ["/mcp (streamable http)", "/sse (sse)"],
                 "auth": "bearer-token" if MCP_TOKEN else "none",
-                "tools": len(mcp._tool_manager._tools),
-                "tools_visible": sum(1 for t in mcp._tool_manager._tools if security.effective_policy(t) != "deny"),
+                "tools": len(all_names),
+                "tools_available": tools_avail,
+                "tools_visible": tools_vis,
+                "active_jobs": active_jobs,
                 "mcp_version": MCP_VERSION,
                 "python": sys.executable,
                 "stateless_http": STATELESS_HTTP,
@@ -1346,7 +1383,7 @@ def build_app() -> Starlette:
 
 if __name__ == "__main__":
     app = build_app()
-    print(f"WindowsPCAgent listening on http://{HOST}:{PORT}", flush=True)
+    print(f"{SERVER_NAME} listening on http://{HOST}:{PORT}", flush=True)
     print(f"  streamable http : http://{HOST}:{PORT}/mcp", flush=True)
     print(f"  sse             : http://{HOST}:{PORT}/sse", flush=True)
     print(f"  health          : http://{HOST}:{PORT}/health", flush=True)

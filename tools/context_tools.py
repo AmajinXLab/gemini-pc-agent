@@ -20,6 +20,7 @@ from typing import Any
 from mcp.types import ToolAnnotations
 
 import agent_brain
+import capabilities
 import config as cfg
 import platform_os as pos
 import security
@@ -252,7 +253,9 @@ def _detect_runtime_environment() -> dict[str, Any]:
         )
 
     vault_raw = str(feat.get("obsidian_vault_dir", "") or "").strip()
+    caps = capabilities.get_platform_capabilities()
     return {
+        "node_name": cfg.get_node_name(c),
         "os_family": os_family,
         "os_name": sys_name,
         "os_release": platform.release(),
@@ -261,6 +264,7 @@ def _detect_runtime_environment() -> dict[str, Any]:
         "python_version": platform.python_version(),
         "hostname": socket.gethostname(),
         "display_session": disp,
+        "capabilities": caps,
         "default_shell": default_shell,
         "working_directory": str(BASE_DIR),
         "access_scope_mode": scope["mode"],
@@ -271,11 +275,17 @@ def _detect_runtime_environment() -> dict[str, Any]:
 
 
 def _build_capability_domains() -> dict[str, Any]:
+    caps = capabilities.get_platform_capabilities()
     by_category: dict[str, list[str]] = {}
     blocked: list[str] = []
+    unavailable: dict[str, str] = {}
     for meta in security.TOOL_CATALOG:
         name = meta["name"]
         cat = str(meta.get("category", "Other"))
+        ok_cap, reason_cap = capabilities.is_tool_available(name, caps)
+        if not ok_cap:
+            unavailable[name] = reason_cap
+            continue
         if security.effective_policy(name) == "deny":
             blocked.append(name)
             continue
@@ -288,12 +298,14 @@ def _build_capability_domains() -> dict[str, Any]:
     limitations: list[str] = []
     if not pos.IS_WINDOWS:
         limitations.append("GUI / UIA tools (inspect_ui, click_element) are Windows-only.")
-    if pos.detect_display_env().get("session_type") == "headless":
+    if caps.get("display_server") == "headless":
         limitations.append("Screen, Mouse, Keyboard, and Window desktop tools require an interactive GUI session.")
     return {
         "total_builtin_catalog": len(security.TOOL_CATALOG),
         "enabled_builtin_count": sum(len(v) for v in by_category.values()),
         "denied_tool_count": len(blocked),
+        "unavailable_tool_count": len(unavailable),
+        "unavailable_tools": unavailable,
         "domains": domains,
         "platform_limitations": limitations,
     }

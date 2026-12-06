@@ -49,8 +49,10 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 import agent_brain
+import capabilities
 import config as cfg
 import platform_os as pos
+import process_supervisor
 import profiles as profiles_mod
 import security
 import tailscale_manager as tsm
@@ -91,6 +93,7 @@ ALLOWED_LOG_FILES = {
 }
 
 RESTART_REQUIRED_PATHS = {
+    "server.name",
     "server.host",
     "server.port",
     "tunnel.mode",
@@ -308,6 +311,17 @@ def _build_status_payload(*, include_public: bool = False) -> dict[str, Any]:
         except ValueError:
             pass
 
+    autostart_info = pos.autostart_status(BASE_DIR)
+    try:
+        active_jobs_cnt = sum(
+            1
+            for j in process_supervisor.get_supervisor().list_jobs()
+            if j.get("status") in ("queued", "running")
+        )
+    except Exception:
+        active_jobs_cnt = 0
+    node_summary = capabilities.build_node_summary(BASE_DIR, c, active_jobs=active_jobs_cnt)
+
     payload: dict[str, Any] = {
         "now": datetime.now().isoformat(timespec="seconds"),
         "watchdog_alive": watchdog_alive,
@@ -317,8 +331,11 @@ def _build_status_payload(*, include_public: bool = False) -> dict[str, Any]:
         "admin": {"host": ADMIN_HOST, "port": c["admin"]["port"]},
         "public_url": pub_base,
         "mcp_health": _probe_url(f"http://127.0.0.1:{mcp_port}/health", timeout=2.0),
-        "autostart_enabled": _autostart_enabled(),
+        "autostart": autostart_info,
+        "autostart_enabled": bool(autostart_info.get("enabled", False)),
+        "node": node_summary,
         "config_summary": {
+            "server_name": node_summary["name"],
             "mode": c["tunnel"]["mode"],
             "expose": c["tunnel"]["expose"],
             "https_port": c["tunnel"].get("https_port", 443),
@@ -434,10 +451,13 @@ async def index(_request: Request):
 
 async def health(_request: Request) -> JSONResponse:
     c = cfg.load()
+    node_name = cfg.get_node_name(c)
     return JSONResponse(
         {
             "status": "ok",
-            "service": "WindowsPCAgentAdmin",
+            "service": f"{node_name}Admin",
+            "node_name": node_name,
+            "platform": pos.os_family(),
             "version": cfg.get_app_version(),
             "bind": ADMIN_HOST,
             "port": c["admin"]["port"],
@@ -784,9 +804,11 @@ async def api_tools_get(request: Request) -> JSONResponse:
     c = cfg.load()
     overrides = (c.get("security", {}) or {}).get("tool_policy") or {}
     counts = await asyncio.to_thread(_tool_counts_7d)
+    caps = capabilities.get_platform_capabilities()
     rows = []
     for meta in security.TOOL_CATALOG:
         name = meta["name"]
+        ok_cap, reason_cap = capabilities.is_tool_available(name, caps)
         rows.append(
             {
                 "name": name,
@@ -795,6 +817,8 @@ async def api_tools_get(request: Request) -> JSONResponse:
                 "policy": security.effective_policy(name, c),
                 "override": overrides.get(name, ""),
                 "calls_7d": counts.get(name, 0),
+                "available": ok_cap,
+                "unavailable_reason": reason_cap,
             }
         )
     return JSONResponse(
@@ -802,6 +826,7 @@ async def api_tools_get(request: Request) -> JSONResponse:
             "tools": rows,
             "default_policy": c["security"]["default_policy"],
             "require_approval": bool(c["security"].get("require_approval", False)),
+            "capabilities": caps,
         }
     )
 
@@ -1972,5 +1997,6 @@ if __name__ == "__main__":
     if port == mcp_port:
         raise SystemExit(f"REFUSED: admin port ({port}) must not equal MCP server port ({mcp_port})")
     app = build_app()
-    print(f"WindowsPCAgentAdmin listening on http://{ADMIN_HOST}:{port} (localhost only)", flush=True)
+    node_name = cfg.get_node_name()
+    print(f"{node_name}Admin listening on http://{ADMIN_HOST}:{port} (localhost only)", flush=True)
     uvicorn.run(app, host=ADMIN_HOST, port=port, log_level="info", access_log=False)

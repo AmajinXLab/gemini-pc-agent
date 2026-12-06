@@ -3,23 +3,24 @@
 - **Last Updated:** 2026-12-06
 - **Active Worktree & Branch:** `D:\jalal\Gemini-PC-Agent-wt-phase1` on `phase1-security-hardening`
 - **Production / Release Baseline:** `D:\jalal\Gemini-PC-Agent` on `main` (`048b0bb`, `VERSION`: `1.4.1`, tag `v1.4.1`) — **untouched**
-- **Active Milestone:** **`M3` — Gemini Web File-Writing Compatibility (`INC-004`) Completed & Verified on Branch** → Next: **`M4` — Linux Parity & Multi-Node Support (`INC-005`)** or **`T-005`/`G7` Merge & Release**
-- **Gates Passed:** `G0`, `G1`, `G3`, `G4`, **`G6` for `M0`, `M1`, `M2`, and `M3`** (Windows `.venv` isolated verification)
+- **Active Milestone:** **`M4` — Linux Parity & Multi-Node Support (`INC-005`) Completed & Verified on Branch** → Next: **`M5` — Self-Diagnostic Mode (`--doctor` / `-Doctor`)** or **`T-005`/`G7` Merge & Release**
+- **Gates Passed:** `G0`, `G1`, `G3`, `G4`, **`G6` for `M0`, `M1`, `M2`, `M3`, and `M4`** (Windows `.venv` isolated verification)
 - **Revision Queue Summary:** `0 Queued`, `0 Planned`, `0 Done` (see `docs/REVISIONS.md`)
-- **Latest Verification Status (Windows `.venv`, executed 2026-12-06 in `wt-phase1` after final `M3` edits):**
-  - `py_compile` (43 files: core + `file_io.py` + `process_supervisor.py` + `tailscale_manager.py` + `tools/*.py` + `tests/*.py`): **43/43 PASS** (`exit 0`)
-  - `tests/test_file_writing_compat.py`: **PASS** (`FAILS=0`, `exit 0`, covers T1–T10: approved placeholders, no URL/secret echo, strict rejection, non-strict literal & no env expansion, custom placeholder guards, Base64/codec rejection, boundary parity, atomic `os.replace` failure preservation, CRLF/LF/UTF-8/binary/append/size-limit, Undo restore, zero prod delta)
-  - `tests/test_phase0_security.py`: **PASS** (`FAILS=0`, `exit 0`, verifies 62 registered built-in tools)
+- **Latest Verification Status (Windows `.venv`, executed 2026-12-06 in `wt-phase1` after final `M4` edits):**
+  - `py_compile` (45 files: core + `capabilities.py` + `file_io.py` + `process_supervisor.py` + `tailscale_manager.py` + `tools/*.py` + `tests/*.py`): **45/45 PASS** (`exit 0`)
+  - `tests/test_linux_parity.py`: **PASS** (`FAILS=0`, `exit 0`, covers L1–L6: dynamic node identity, Windows/X11/Wayland/Headless capabilities, `list_tools()` & `call_tool()` filtering parity, systemd unit quoting + `--sync-runtime`, non-destructive enable/disable mocks, `install-autostart.sh` & `start.sh` LF check, `/api/status`, `/api/tools`, `/health`, UI copy parity, zero prod delta)
+  - `tests/test_platform_os.py`: **PASS** (`Failures: 0`, `exit 0`)
+  - `tests/test_file_writing_compat.py`: **PASS** (`FAILS=0`, `exit 0`)
+  - `tests/test_phase0_security.py`: **PASS** (`FAILS=0`, `exit 0`)
   - `tests/test_symlink_junction_containment.py`: **14/14 PASS** (`exit 0`)
   - `tests/test_dns_rebinding.py`: **27/27 PASS** (`exit 0`)
   - `tests/test_phase8_context.py`: **PASS** (`FAILS=0`, `exit 0`)
-  - `tests/test_platform_os.py`: **PASS** (`Failures: 0`, `exit 0`)
   - `tests/test_tailscale_isolation.py`: **43/43 PASS** (`exit 0`)
   - `tests/test_process_supervisor.py`: **23/23 PASS** (`exit 0`)
   - `pytest tests/test_browser_ssrf_runtime.py -v`: **38 passed** (`exit 0`)
-  - *Scope note:* Linux runtime execution (`start.sh`, `SIGTERM`→`SIGKILL` teardown, POSIX `os.chmod` mode preservation, Linux Playwright/Tailscale) has not been executed in this Windows session and awaits CI (`ubuntu-latest`) or Linux deployment test.
+  - *Scope note:* Live Linux runtime execution (`install-autostart.sh` against real `systemd --user`, `bash -n`, `start.sh --status`) has not been executed in this Windows session and awaits CI (`ubuntu-latest`) or Linux deployment test.
 - **Active Blockers:**
   - `INC-008` (Dashboard restart connectivity interruption): `BLOCKED — USER APPROVAL REQUIRED` (cannot be reproduced against live MCP/Tailscale without interrupting active sessions).
-  - Merge / Release of `phase1-security-hardening` to `main`: intentionally **deferred** under `ADR-002` (Option B) pending user decision to continue `M4` or cut release.
+  - Merge / Release of `phase1-security-hardening` to `main`: intentionally **deferred** under `ADR-002` (Option B) pending user decision to continue `M5` or cut release.
 - **Pending User Decisions:**
-  - Choose next action: proceed with **`M4` (Linux Parity & Multi-Node Support, `T-015`–`T-017`)** on branch, OR run release gate (`G7` / `T-005`) to merge `M0 + M1 + M2 + M3` into `main` first.
+  - Choose next action: proceed with **`M5` (Self-Diagnostic Mode `--doctor` / `-Doctor`, `T-018`–`T-019`)** on branch, OR run release gate (`G7` / `T-005`) to merge `M0`–`M4` into `main` first.

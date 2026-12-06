@@ -80,3 +80,27 @@
   - `pytest tests/test_browser_ssrf_runtime.py -v`: `38 passed in 37.94s` (`exit 0`)
   - *Scope note:* Linux runtime execution (POSIX permission preservation, Linux CI scripts) has not been executed in this Windows session.
 - **Handoff Notes:** `M3` is complete and verified on `phase1-security-hardening`. Ready for user decision: proceed to **`M4` (Linux Parity & Multi-Node Support)** or merge/release **`M0 + M1 + M2 + M3`** (`T-005`).
+
+## 2026-12-06 — Session 5: Milestone M4 Implementation & Verification (Linux Parity & Multi-Node Support)
+- **Focus:** Implement and verify `M4` (`INC-005`, `T-015`–`T-017`) across node identity, central platform capabilities, non-destructive Linux autostart, and Dashboard UI/API parity.
+- **Completed & Verified:**
+  - Created `capabilities.py` with centralized detection across Windows, Linux X11, Linux Wayland, and Headless sessions (`uia`, `clipboard`, `screenshot`, `mouse_keyboard`, `window_management`, `browser`, `notifications`, `autostart_backend`) plus `build_node_summary()`.
+  - Added configurable `server.name` to `config.py` and `config.example.json` (with platform defaults `WindowsPCAgent` / `LinuxPCAgent` via `platform_os.default_server_name()`), tracked in `admin.RESTART_REQUIRED_PATHS`, and wired into `server.py`, `admin.py`, and `tools/context_tools.py`.
+  - Enforced identical platform capability gating in `PolicyFastMCP.list_tools()`, `PolicyFastMCP.call_tool()` (`capability_blocked` audit log), `context_tools._build_capability_domains()`, and `admin.api_tools_get()` while retaining all 62 built-in tools on Windows.
+  - Hardened Linux autostart: created LF-clean `install-autostart.sh` (`--enable`/`--disable`/`--status`/`--linger`), added `watchdog.py --sync-runtime`, quoted systemd unit directives with `After=network-online.target` (no `tailscaled.service` assumption), ensured disabling never passes `--now` or `stop`, and updated `start.sh --status` to report node name, HTTPS port, and public `/health`.
+  - Updated Dashboard (`web/index.html`, `web/i18n.js`, `web/app.js`) to display `#nodeMetaBar` and `#nodeIdentitySub`, remove hardcoded Windows/61/54 strings, handle POSIX `/` mount tabs, add `server.name` in Settings, and show `Unavailable` badges for host-unsupported tools.
+  - Created isolated suite `tests/test_linux_parity.py` (`FAILS=0`), updated platform-aware tool count checks in `tests/test_phase0_security.py` and `tests/test_phase8_context.py`, and wired into `.github/workflows/ci.yml`.
+- **Verification Evidence (`D:\jalal\Gemini-PC-Agent\.venv\Scripts\python.exe` in `wt-phase1`):**
+  - `py_compile` (45 files): `45/45 PASS` (`exit 0`)
+  - `tests/test_linux_parity.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_platform_os.py`: `PASS` (`Failures: 0`, `exit 0`)
+  - `tests/test_file_writing_compat.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_phase0_security.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_symlink_junction_containment.py`: `14/14 PASS` (`exit 0`)
+  - `tests/test_dns_rebinding.py`: `27/27 PASS` (`exit 0`)
+  - `tests/test_phase8_context.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_tailscale_isolation.py`: `43/43 PASS` (`exit 0`)
+  - `tests/test_process_supervisor.py`: `23/23 PASS` (`exit 0`)
+  - `pytest tests/test_browser_ssrf_runtime.py -v`: `38 passed in 39.72s` (`exit 0`)
+  - *Scope note:* Live Linux execution (`bash -n install-autostart.sh`, live `systemd --user`) awaits `ubuntu-latest` CI or Linux host run.
+- **Handoff Notes:** `M4` is complete and verified on `phase1-security-hardening`. Ready for user decision: proceed to **`M5` (Self-Diagnostic Mode `--doctor` / `-Doctor`)** or merge/release **`M0`–`M4`** (`T-005`).

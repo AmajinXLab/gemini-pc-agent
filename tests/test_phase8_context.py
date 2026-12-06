@@ -51,6 +51,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import agent_brain
+import capabilities
 import config as cfg
 import platform_os as pos
 import security
@@ -795,7 +796,12 @@ async def run_isolated_integration_checks() -> None:
             # 1. Tool discovery through PolicyFastMCP.list_tools()
             tools = await mcp_server.mcp.list_tools()
             names = {t.name for t in tools}
-            check("Isolated MCP tool count == 62", len(tools) == 62, f"count={len(tools)}")
+            expected_names = set(capabilities.filter_available_builtin_names())
+            if pos.IS_WINDOWS:
+                check("Isolated MCP tool count == 62", len(tools) == 62, f"count={len(tools)}")
+            else:
+                check("Isolated Linux hides Windows UIA tools", "inspect_ui" not in names and "click_element" not in names)
+                check("Isolated MCP tool count matches capabilities", names == expected_names, f"count={len(tools)} expected={len(expected_names)}")
             for required_tool in ("agent_bootstrap", "prompt_list", "prompt_get", "memory_read", "memory_write", "obsidian_list"):
                 check(f"Isolated MCP exposes {required_tool}", required_tool in names)
 
@@ -976,7 +982,8 @@ async def run_live_readonly_checks(mcp_token: str, admin_token: str) -> None:
             await session.initialize()
             tools = (await session.list_tools()).tools
             names = {t.name for t in tools}
-            check("Live RO: MCP tool count >= 62", len(tools) >= 62, f"count={len(tools)}")
+            expected_min = 62 if pos.IS_WINDOWS else len(capabilities.filter_available_builtin_names())
+            check(f"Live RO: MCP tool count >= {expected_min}", len(tools) >= expected_min, f"count={len(tools)}")
             for required_tool in ("agent_bootstrap", "prompt_list", "prompt_get", "memory_read", "memory_write", "obsidian_list"):
                 check(f"Live RO: MCP exposes {required_tool}", required_tool in names)
 

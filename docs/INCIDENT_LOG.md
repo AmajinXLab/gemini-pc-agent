@@ -16,7 +16,7 @@
 | `INC-002` | MCP server becomes unresponsive during hanging SFTP command | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M2 (Phase 2) |
 | `INC-003` | Gemini Web request timeout around 20 seconds | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M2 (Phase 2) |
 | `INC-004` | Gemini Web blocks file-writing arguments containing local URLs | **P1** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M3 (Phase 3) |
-| `INC-005` | Linux/Windows feature, identity, capability, and installer differences | **P1** | High (confirmed by repository static audit) | `OPEN` | Phase 4 |
+| `INC-005` | Linux/Windows feature, identity, capability, and installer differences | **P1** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M4 (Phase 4) |
 | `INC-006` | Scheduler executes commands outside the normal MCP tool policy pipeline | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M0 / M2 (Phase 0 / Phase 2) |
 | `INC-007` | Security defaults and policy/configuration protections require least-privilege hardening | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M0 (Phase 0) |
 | `INC-008` | Gemini Web / `WindowsPCAgent` connection interruption after Dashboard restart (2026-12-04) | **P0** | Low–Medium (**Hypothesis only** — root cause not proven) | `OPEN / UNDER INVESTIGATION` | Investigation / Operational Reliability |
@@ -96,8 +96,8 @@
 ### INC-005 — Linux/Windows Feature, Identity, Capability, and Installer Differences
 
 - **Priority:** `P1`
-- **Status:** `OPEN`
-- **Root-Cause Confidence:** `High` (confirmed via static audit of repository source on 2026-12-04)
+- **Status:** `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)`
+- **Root-Cause Confidence:** `High` (resolved via `capabilities.py`, dynamic `server.name`, `install-autostart.sh`, non-destructive systemd unit & Dashboard OS-aware parity)
 - **Symptoms:** Cross-platform behavior diverges between Windows and Linux across advertised server identity, platform-specific tool visibility, Linux autostart management, status probing, and Dashboard UI labels.
 - **Impact:** Multi-node Windows + Linux environments display misleading Windows identities/labels on Linux hosts, advertise Windows-only UIA tools on Linux/headless systems, and risk disrupting active Linux services when toggling autostart off.
 - **Audit Summary:** Static review of the Windows development repository confirmed hardcoded Windows service identities, lack of capability-based filtering in dynamic tool discovery, absence of a standalone Linux CLI autostart installer (`install-autostart.sh`), a disruptive Linux autostart disable flow, direct watchdog execution in the generated user-systemd unit without refreshing startup runtime metadata, status/URL port-handling differences in Linux startup scripts, and Windows-specific Dashboard copy.

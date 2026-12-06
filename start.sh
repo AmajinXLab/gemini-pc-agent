@@ -134,6 +134,11 @@ except Exception:
 }
 
 show_status() {
+  local node_name="LinuxPCAgent"
+  if [[ -n "$VENV_PY" && -f "$ROOT/config.py" ]]; then
+    node_name="$("$VENV_PY" -c 'import config as cfg; print(cfg.get_node_name())' 2>/dev/null || echo "LinuxPCAgent")"
+  fi
+
   local hb_info="MISSING / DEAD"
   if [[ -f "$ROOT/logs/heartbeat.json" ]]; then
     hb_info="$("$VENV_PY" -c '
@@ -153,7 +158,7 @@ except Exception:
   local local_ok="FAIL"
   local tools_cnt="?"
   if resp="$(probe_http "http://127.0.0.1:$PORT/health" 2)"; then
-    tools_cnt="$("$VENV_PY" -c 'import json,sys; print(json.loads(sys.argv[1]).get("tools","?"))' "$resp" 2>/dev/null || echo "?")"
+    tools_cnt="$("$VENV_PY" -c 'import json,sys; print(json.loads(sys.argv[1]).get("tools_visible", json.loads(sys.argv[1]).get("tools","?")))' "$resp" 2>/dev/null || echo "?")"
     local_ok="OK (tools=$tools_cnt)"
   fi
 
@@ -163,16 +168,35 @@ except Exception:
   fi
 
   local pub_url="(none)"
+  local pub_health="(skipped)"
   if [[ -f "$ROOT/public-url.txt" ]]; then
-    pub_url="$(cat "$ROOT/public-url.txt" 2>/dev/null || echo "(none)")"
+    pub_url="$(tr -d '\r\n' < "$ROOT/public-url.txt" 2>/dev/null || echo "(none)")"
+    local pub_origin=""
+    pub_origin="$("$VENV_PY" -c '
+import sys
+from urllib.parse import urlsplit
+p = urlsplit(sys.argv[1])
+if p.scheme in ("http", "https") and p.hostname:
+    h = f"[{p.hostname}]" if ":" in p.hostname else p.hostname
+    print(f"{p.scheme}://{h}" + (f":{p.port}" if p.port else ""))
+' "$pub_url" 2>/dev/null || true)"
+    if [[ -n "$pub_origin" ]]; then
+      if probe_http "$pub_origin/health" 4 >/dev/null; then
+        pub_health="OK ($pub_origin/health)"
+      else
+        pub_health="FAIL ($pub_origin/health)"
+      fi
+    fi
   fi
 
   echo "===SUMMARY==="
+  echo "NodeName: $node_name"
   echo "Watchdog: $hb_info"
-  echo "Mode: $MODE ($EXPOSE)  Port: $PORT"
+  echo "Mode: $MODE ($EXPOSE)  Port: $PORT  HTTPS_Port: $HTTPS_PORT"
   echo "LocalHealth: $local_ok"
   echo "AdminHealth: $admin_ok"
   echo "PublicURL: $pub_url"
+  echo "PublicHealth: $pub_health"
   echo "Dashboard: http://127.0.0.1:$ADMIN_PORT (admin-token.txt)"
   echo "============="
 }
