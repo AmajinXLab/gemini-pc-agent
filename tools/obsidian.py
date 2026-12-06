@@ -8,12 +8,12 @@ and sensitive folders (`.obsidian`, `.git`, `.ssh`, token files) are blocked.
 from __future__ import annotations
 
 import os
-import tempfile
 from pathlib import Path
 
 from mcp.types import ToolAnnotations
 
 import config as cfg
+import file_io
 import security
 
 RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -135,17 +135,14 @@ def _iter_vault_markdown(vault_root: Path, search_root: Path):
 
 
 def _atomic_write_utf8(target: Path, content: str) -> None:
-    fd, tmp_name = tempfile.mkstemp(prefix=".obsidian_", suffix=".tmp", dir=str(target.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(content)
-        os.replace(tmp_name, target)
-    finally:
-        if os.path.exists(tmp_name):
-            try:
-                os.remove(tmp_name)
-            except OSError:
-                pass
+    file_io.atomic_write_text(
+        target,
+        content,
+        encoding="utf-8",
+        append=False,
+        make_parents=True,
+        newline="",
+    )
 
 
 def register(mcp) -> None:
@@ -290,11 +287,12 @@ def register(mcp) -> None:
         final_content = content
         if mode_norm == "append" and resolved.exists():
             try:
-                existing = resolved.read_text(encoding="utf-8", errors="replace")
+                existing = resolved.read_bytes().decode("utf-8", errors="replace")
             except OSError as exc:
                 return f"ERROR reading existing note for append: {exc}"
-            if existing and not existing.endswith("\n"):
-                final_content = existing + "\n" + content
+            if existing and not existing.endswith(("\n", "\r")):
+                sep = "\r\n" if "\r\n" in existing else "\n"
+                final_content = existing + sep + content
             else:
                 final_content = existing + content
 

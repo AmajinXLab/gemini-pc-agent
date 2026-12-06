@@ -56,6 +56,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "sync_command_soft_timeout": 12,
         "max_concurrent_jobs": 8,
         "max_job_log_bytes": 5242880,
+        "max_write_bytes": 10485760,
     },
     "tunnel": {
         "mode": "tailscale",  # tailscale | cloudflare | none
@@ -110,6 +111,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "obsidian_vault_dir": "",
         "obsidian_export_dir": "",
         "tool_cache": True,
+        "template_placeholders": {},
         "notifications": {
             "provider": "windows",  # none | ntfy | windows | telegram
             "topic": "",
@@ -180,6 +182,16 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
         max_log_b = 5242880
     server["max_job_log_bytes"] = max(65536, min(max_log_b, 52428800))
 
+    raw_write_b = server.get("max_write_bytes", 10485760)
+    if isinstance(raw_write_b, bool):
+        max_write_b = 10485760
+    else:
+        try:
+            max_write_b = int(raw_write_b)
+        except (TypeError, ValueError):
+            max_write_b = 10485760
+    server["max_write_bytes"] = max(65536, min(max_write_b, 52428800))
+
     if tunnel.get("mode") not in ("tailscale", "cloudflare", "none"):
         tunnel["mode"] = "tailscale"
     if tunnel.get("expose") not in ("public", "private"):
@@ -205,6 +217,17 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
         if mode is not None:
             # Log warning for invalid mode (in production this would go to audit log)
             pass
+
+    features = cfg.setdefault("features", {})
+    raw_tp = features.get("template_placeholders")
+    if isinstance(raw_tp, dict):
+        features["template_placeholders"] = {
+            str(k): str(v)
+            for k, v in raw_tp.items()
+            if isinstance(k, str) and isinstance(v, str)
+        }
+    else:
+        features["template_placeholders"] = {}
 
     return cfg
 

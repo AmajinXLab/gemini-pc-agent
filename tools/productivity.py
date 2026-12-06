@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +15,7 @@ from mcp.server.fastmcp import Image
 from mcp.types import ToolAnnotations
 
 import config as cfg
+import file_io
 import platform_os as pos
 import security
 
@@ -30,18 +30,14 @@ RW = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=Fa
 
 
 def _atomic_write_utf8(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
-        os.replace(tmp_name, path)
-    finally:
-        if os.path.exists(tmp_name):
-            try:
-                os.remove(tmp_name)
-            except OSError:
-                pass
+    file_io.atomic_write_text(
+        path,
+        text,
+        encoding="utf-8",
+        append=False,
+        make_parents=True,
+        newline="",
+    )
 
 
 def _memory_path() -> Path:

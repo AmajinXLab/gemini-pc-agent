@@ -64,7 +64,7 @@ class ToolRegistry:
 
     @classmethod
     def _register_builtins(cls) -> None:
-        """Register all 61 built-in tools with explicit risk tiers and scope metadata."""
+        """Register all 62 built-in tools with explicit risk tiers and scope metadata."""
         builtins: list[ToolSpec] = [
             # System tools
             ToolSpec("get_system_info", "System", RiskTier.READ_ONLY, ScopeKind.NONE, read_only_hint=True),
@@ -79,6 +79,7 @@ class ToolRegistry:
             # File tools
             ToolSpec("read_file", "File", RiskTier.READ_ONLY, ScopeKind.FILE, path_args=("path",), read_only_hint=True),
             ToolSpec("write_file", "File", RiskTier.MUTATING, ScopeKind.FILE, path_args=("path",), mutates_state=True, read_only_hint=False),
+            ToolSpec("write_template_file", "File", RiskTier.MUTATING, ScopeKind.FILE, path_args=("path",), mutates_state=True, read_only_hint=False),
             ToolSpec("edit_file", "File", RiskTier.MUTATING, ScopeKind.FILE, path_args=("path",), mutates_state=True, read_only_hint=False),
             ToolSpec("list_directory", "File", RiskTier.READ_ONLY, ScopeKind.FILE, path_args=("path",), read_only_hint=True),
             ToolSpec("search_files", "File", RiskTier.READ_ONLY, ScopeKind.FILE, path_args=("root",), read_only_hint=True),

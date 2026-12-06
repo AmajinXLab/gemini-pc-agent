@@ -28,6 +28,7 @@ from typing import Any, Literal
 
 import agent_brain
 import config as cfg
+import file_io
 import platform_os as pos
 import process_supervisor
 import security
@@ -154,7 +155,7 @@ class PolicyFastMCP(FastMCP):
         # 3. Path allowlist / denylist + hard-protected secrets (F-202, F-209)
         # Phase 0: Pass config_data to avoid multiple loads
         _cfg = cfg.load()
-        if name in ("read_file", "write_file", "edit_file", "read_image", "list_directory", "delete_path"):
+        if name in ("read_file", "write_file", "write_template_file", "edit_file", "read_image", "list_directory", "delete_path"):
             ok_p, reason_p = security.check_path_access(str(args.get("path", "")), tool_name=name, config_data=_cfg)
             if not ok_p:
                 raise ToolError(reason_p)
@@ -199,8 +200,8 @@ class PolicyFastMCP(FastMCP):
                 raise ToolError(reason_apr)
 
         # 6. Pre-mutation undo snapshot (F-206)
-        if name in ("write_file", "edit_file", "delete_path"):
-            snap_action = "write_file" if name == "edit_file" else name
+        if name in ("write_file", "write_template_file", "edit_file", "delete_path"):
+            snap_action = "write_file" if name in ("edit_file", "write_template_file") else name
             await anyio.to_thread.run_sync(
                 security.snapshot_for_undo, snap_action, str(args.get("path", ""))
             )
@@ -543,26 +544,36 @@ def read_file(
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False),
     structured_output=False,
 )
-def write_file(path: str, content: str, append: bool = False, make_parents: bool = True) -> str:
-    """Write text to a file, creating parent folders if needed.
+def write_file(
+    path: str,
+    content: str,
+    append: bool = False,
+    make_parents: bool = True,
+    encoding: str = "utf-8",
+) -> str:
+    """Write text atomically to a file, creating parent folders if needed.
 
     Args:
         path: Absolute or relative file path.
         content: Text content to write.
         append: Append instead of overwriting.
         make_parents: Create missing parent directories.
+        encoding: Text encoding (default utf-8). Non-text obfuscation encodings are rejected.
     """
     p = Path(path).expanduser()
-    _log("write_file", f"path={p} append={append} bytes={len(content)}")
+    _log("write_file", security.sanitize_output(f"path={p} append={append} bytes={len(content)}"))
     try:
-        if make_parents:
-            p.parent.mkdir(parents=True, exist_ok=True)
-        mode = "a" if append else "w"
-        with p.open(mode, encoding="utf-8", newline="") as fh:
-            fh.write(content)
+        written_bytes = file_io.atomic_write_text(
+            p,
+            content,
+            encoding=encoding,
+            append=append,
+            make_parents=make_parents,
+            newline="",
+        )
     except Exception as exc:
-        return f"ERROR: {exc}"
-    return f"OK: {'appended to' if append else 'wrote'} {p} ({len(content)} chars)"
+        return f"ERROR: {security.sanitize_output(str(exc))}"
+    return f"OK: {'appended to' if append else 'wrote'} {p} ({len(content)} chars, {written_bytes} bytes)"
 
 
 @mcp.tool(annotations=RO, structured_output=False)

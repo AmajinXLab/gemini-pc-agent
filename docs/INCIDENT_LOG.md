@@ -15,7 +15,7 @@
 | `INC-001` | Tailscale HTTPS port conflict with OpenCode | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M1 (Phase 1) |
 | `INC-002` | MCP server becomes unresponsive during hanging SFTP command | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M2 (Phase 2) |
 | `INC-003` | Gemini Web request timeout around 20 seconds | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M2 (Phase 2) |
-| `INC-004` | Gemini Web blocks file-writing arguments containing local URLs | **P1** | Medium (observed gateway behavior; no local template mechanism yet) | `OPEN` | Phase 3 |
+| `INC-004` | Gemini Web blocks file-writing arguments containing local URLs | **P1** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M3 (Phase 3) |
 | `INC-005` | Linux/Windows feature, identity, capability, and installer differences | **P1** | High (confirmed by repository static audit) | `OPEN` | Phase 4 |
 | `INC-006` | Scheduler executes commands outside the normal MCP tool policy pipeline | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M0 / M2 (Phase 0 / Phase 2) |
 | `INC-007` | Security defaults and policy/configuration protections require least-privilege hardening | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M0 (Phase 0) |
@@ -79,8 +79,8 @@
 ### INC-004 — Gemini Web Blocks File-Writing Arguments Containing Local URLs
 
 - **Priority:** `P1`
-- **Status:** `OPEN`
-- **Root-Cause Confidence:** `Medium` (observed by user at Gemini Web gateway; absence of local template placeholder substitution confirmed by static audit)
+- **Status:** `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)`
+- **Root-Cause Confidence:** `High` (resolved via shared `file_io.py` atomic I/O + strict `write_template_file` engine)
 - **Symptoms:** File-writing tool calls from Gemini Web whose content arguments contain local or private network URLs (such as `localhost` or private Tailscale addresses) can be rejected by upstream Gemini Web URL/safety filters.
 - **Impact:** Prevents writing local service configs or documentation referencing local endpoints directly from Gemini Web without manual workarounds.
 - **Audit Summary:** Static review confirmed that file-writing tools do not currently provide an allowlisted local template placeholder mechanism (existing template substitution applies only to Dashboard shell command templates). Additionally, core file-writing tools still use non-atomic writes.

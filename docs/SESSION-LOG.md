@@ -59,3 +59,24 @@
   - `tests/test_platform_os.py`: `PASS` (`Failures: 0`, `exit 0`)
   - *Scope note:* Linux runtime execution has not been re-run in this Windows session.
 - **Handoff Notes:** `M2` is complete and verified on `phase1-security-hardening`. Ready for user decision: proceed to **`M3` (Gemini Web File-Writing Compatibility)** or merge/release **`M0 + M1 + M2`** (`T-005`).
+
+## 2026-12-06 — Session 4: Milestone M3 Implementation & Verification (Gemini Web File-Writing Compatibility)
+- **Focus:** Implement and verify `M3` (`INC-004`, `T-013`–`T-014`) with a shared atomic file I/O subsystem and strict non-secret local template substitution.
+- **Completed & Verified:**
+  - Created `file_io.py` providing cross-platform atomic writes (`tempfile.mkstemp` + `fsync` + `os.replace` with retry & orphan `.tmp` cleanup), validated text encodings (disallowing Base64/hex/rot13/zlib obfuscation codecs), `server.max_write_bytes` enforcement (default 10 MiB, clamped 64 KiB–50 MiB), CRLF/LF-preserving reads, binary NUL-byte rejection, and single-pass `render_template_strict()` over approved built-in URLs/ports, sanitized `GPA_PUBLIC_BASE_URL` origin, and validated non-secret `features.template_placeholders` (`GPA_CUSTOM_*`).
+  - Added `write_template_file` (62nd built-in tool) in `tools/files_ext.py` and wired it through `tool_registry.py`, `security.py` (`_FILE_AND_GIT_TOOLS`, approval previews, atomic Undo restore), and `server.py` (`check_path_access`, `snapshot_for_undo`) without echoing resolved local URLs or tokens in MCP outputs or `actions.log`.
+  - Standardized atomic writes onto `file_io` across `server.py` (`write_file`), `tools/files_ext.py` (`edit_file` with CRLF preservation and binary guard), `tools/obsidian.py`, `tools/productivity.py`, `agent_brain.py`, and `security.py` (`restore_undo`).
+  - Created isolated suite `tests/test_file_writing_compat.py` (T1–T10, zero production delta), updated built-in tool count assertions (`61` → `62`) in `tests/test_phase0_security.py` and `tests/test_phase8_context.py`, and wired `file_io.py` + `tests/test_file_writing_compat.py` into `.github/workflows/ci.yml`.
+- **Verification Evidence (`D:\jalal\Gemini-PC-Agent\.venv\Scripts\python.exe` in `wt-phase1`):**
+  - `py_compile` (43 files): `43/43 PASS` (`exit 0`)
+  - `tests/test_file_writing_compat.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_phase0_security.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_symlink_junction_containment.py`: `14/14 PASS` (`exit 0`)
+  - `tests/test_dns_rebinding.py`: `27/27 PASS` (`exit 0`)
+  - `tests/test_phase8_context.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_platform_os.py`: `PASS` (`Failures: 0`, `exit 0`)
+  - `tests/test_tailscale_isolation.py`: `43/43 PASS` (`exit 0`)
+  - `tests/test_process_supervisor.py`: `23/23 PASS` (`exit 0`)
+  - `pytest tests/test_browser_ssrf_runtime.py -v`: `38 passed in 37.94s` (`exit 0`)
+  - *Scope note:* Linux runtime execution (POSIX permission preservation, Linux CI scripts) has not been executed in this Windows session.
+- **Handoff Notes:** `M3` is complete and verified on `phase1-security-hardening`. Ready for user decision: proceed to **`M4` (Linux Parity & Multi-Node Support)** or merge/release **`M0 + M1 + M2 + M3`** (`T-005`).

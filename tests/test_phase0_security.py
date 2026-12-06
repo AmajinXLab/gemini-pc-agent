@@ -172,7 +172,8 @@ async def run_phase0_checks() -> int:
             print("\n=== Criterion 1: Authoritative Registry ===")
             tools = await mcp_server.mcp.list_tools()
             names = {t.name for t in tools}
-            check("AC1: All 61 built-in tools registered", len(tools) == 61, f"count={len(tools)}")
+            check("AC1: All 62 built-in tools registered", len(tools) == 62, f"count={len(tools)}")
+            check("AC1: write_template_file registered", "write_template_file" in names)
 
             # Verify each tool has risk_tier metadata via registry
             from tool_registry import ToolRegistry, RiskTier

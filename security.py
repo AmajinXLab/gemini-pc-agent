@@ -270,6 +270,7 @@ _APP_ALIASES: dict[str, tuple[str, ...]] = {
 _FILE_AND_GIT_TOOLS = {
     "read_file",
     "write_file",
+    "write_template_file",
     "edit_file",
     "list_directory",
     "search_files",
@@ -1123,6 +1124,12 @@ def build_impact_preview(tool_name: str, arguments: dict[str, Any]) -> str:
         verb = "Appending to" if arguments.get("append") else ("Overwriting" if p.exists() else "Creating")
         return f"{verb} file '{p}' ({len(content)} chars)"
 
+    if tool_name == "write_template_file":
+        p = Path(str(arguments.get("path", ""))).expanduser()
+        template = str(arguments.get("template", ""))
+        verb = "Appending template to" if arguments.get("append") else ("Overwriting" if p.exists() else "Creating")
+        return f"{verb} file '{p}' from template ({len(template)} chars)"
+
     if tool_name == "move_path":
         return f"Moving '{arguments.get('source', '')}' -> '{arguments.get('destination', '')}'"
 
@@ -1446,7 +1453,17 @@ def restore_undo(snapshot_id: str) -> tuple[bool, str]:
                         shutil.rmtree(orig)
                     shutil.copytree(payload, orig)
                 else:
-                    shutil.copy2(payload, orig)
+                    try:
+                        import file_io
+
+                        file_io.atomic_write_bytes(
+                            orig,
+                            payload.read_bytes(),
+                            make_parents=True,
+                            max_bytes=MAX_UNDO_SNAPSHOT_BYTES,
+                        )
+                    except ImportError:
+                        shutil.copy2(payload, orig)
                 msg = f"Restored '{orig}' from snapshot {snapshot_id}"
         except Exception as exc:
             return False, f"Restore failed: {exc}"

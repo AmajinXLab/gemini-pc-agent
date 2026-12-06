@@ -14,7 +14,7 @@ r"""Phase 8 verification suite — Gemini Web Context Integration & Memory Head+
   2. Isolated in-process MCP integration checks via `PolicyFastMCP.list_tools()` / `call_tool()`:
      - Redirects `config.json`, `AGENT_RULES.md`, `memory.md`, `prompts.json`, `undo/`, `undo/index.json`,
        `logs/actions.log`, and synthetic tokens strictly to a temporary directory
-     - Verifies all 61 built-in tools, `memory_write`/`memory_read`, secret blocking & read-time redaction,
+     - Verifies all 62 built-in tools, `memory_write`/`memory_read`, secret blocking & read-time redaction,
        head+tail bootstrap after `memory_write(append=True)`, `prompt_list`, and `prompt_get`
      - Proves `memory_write()` undo snapshots and audit logs stay strictly inside temp dir (0 production delta)
 - Optional live modes (explicit opt-in only — NEVER executed by default):
@@ -795,7 +795,7 @@ async def run_isolated_integration_checks() -> None:
             # 1. Tool discovery through PolicyFastMCP.list_tools()
             tools = await mcp_server.mcp.list_tools()
             names = {t.name for t in tools}
-            check("Isolated MCP tool count == 61", len(tools) == 61, f"count={len(tools)}")
+            check("Isolated MCP tool count == 62", len(tools) == 62, f"count={len(tools)}")
             for required_tool in ("agent_bootstrap", "prompt_list", "prompt_get", "memory_read", "memory_write", "obsidian_list"):
                 check(f"Isolated MCP exposes {required_tool}", required_tool in names)
 
@@ -976,7 +976,7 @@ async def run_live_readonly_checks(mcp_token: str, admin_token: str) -> None:
             await session.initialize()
             tools = (await session.list_tools()).tools
             names = {t.name for t in tools}
-            check("Live RO: MCP tool count >= 61", len(tools) >= 61, f"count={len(tools)}")
+            check("Live RO: MCP tool count >= 62", len(tools) >= 62, f"count={len(tools)}")
             for required_tool in ("agent_bootstrap", "prompt_list", "prompt_get", "memory_read", "memory_write", "obsidian_list"):
                 check(f"Live RO: MCP exposes {required_tool}", required_tool in names)
 

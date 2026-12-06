@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import config as cfg
+import file_io
 import security
 
 ROOT = Path(__file__).resolve().parent
@@ -86,18 +87,14 @@ def get_active_persona() -> str:
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".agent_rules_", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(content)
-        os.replace(tmp_name, path)
-    finally:
-        if os.path.exists(tmp_name):
-            try:
-                os.remove(tmp_name)
-            except OSError:
-                pass
+    file_io.atomic_write_text(
+        path,
+        content,
+        encoding="utf-8",
+        append=False,
+        make_parents=True,
+        newline="\n",
+    )
 
 
 def load_rules() -> dict[str, Any]:

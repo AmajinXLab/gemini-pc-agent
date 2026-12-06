@@ -211,12 +211,13 @@ Phase 0 implementation is complete only when all 14 criteria pass 100% in isolat
 
 ---
 
-### Phase 3 — Gemini Web File-Writing Compatibility
+### Phase 3 — Gemini Web File-Writing Compatibility (`M3`)
 
 - **Priority:** High (`P1`)
 - **Addresses:** `INC-004`
-- **Dependency:** Phase 0
-- **Primary Components:** MCP filesystem tools, security policy layer, configuration loader, isolated test suite
+- **Current Status:** **IMPLEMENTED & VERIFIED ON BRANCH `phase1-security-hardening` (`tests/test_file_writing_compat.py` `FAILS=0`, isolated; pending merge to `main`)**
+- **Dependency:** Phase 0 (`M0`)
+- **Primary Components:** `file_io.py` (new), `config.py` / `config.example.json`, `tool_registry.py` (62 built-in tools), `security.py`, `server.py` (`write_file`), `tools/files_ext.py` (`write_template_file`, `edit_file`), `tools/obsidian.py`, `tools/productivity.py`, `agent_brain.py`, `tests/test_file_writing_compat.py`
 
 **Scope:**
 
