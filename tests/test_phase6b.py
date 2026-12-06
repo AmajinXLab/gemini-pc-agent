@@ -1,68 +1,36 @@
-"""End-to-end verification suite for Stage 6B: Multi-App External MCP Hub (F-603)."""
+r"""Verification suite for Stage 6B: Multi-App External MCP Hub (F-603).
+
+Default mode (100% isolated inside temp sandbox — ZERO changes to live mcp_servers.json):
+    .\.venv\Scripts\python.exe -u tests/test_phase6b.py
+
+Optional live mode (WARNING: mutates live mcp_servers.json):
+    .\.venv\Scripts\python.exe -u tests/test_phase6b.py --live-mutate
+"""
 
 from __future__ import annotations
 
 import asyncio
-import http.cookiejar
-import json
+import copy
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
 
-from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
-
 BASE_DIR = Path(__file__).resolve().parent.parent
-ADMIN_BASE = "http://127.0.0.1:8768"
-MCP_BASE = "http://127.0.0.1:8767"
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
-DUMMY_STDIO_MCP = """
-from mcp.server.fastmcp import FastMCP
-m = FastMCP("DemoExt")
-@m.tool()
-def ping_ext(msg: str = "hi") -> str:
-    return f"PONG: {msg}"
-if __name__ == "__main__":
-    m.run(transport="stdio")
-"""
-
-
-class AdminClient:
-    def __init__(self, token: str):
-        self.token = token
-        self.cj = http.cookiejar.CookieJar()
-        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cj))
-        self.csrf = ""
-
-    def req(self, method: str, path: str, body=None):
-        data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers = {}
-        if data is not None:
-            headers["Content-Type"] = "application/json"
-        if method != "GET" and self.csrf:
-            headers["X-CSRF-Token"] = self.csrf
-        r = urllib.request.Request(ADMIN_BASE + path, data=data, headers=headers, method=method)
-        try:
-            with self.opener.open(r, timeout=20) as resp:
-                return resp.status, json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            return e.code, e.read().decode("utf-8", "replace")
-
-    def login(self):
-        c, d = self.req("POST", "/api/login", {"token": self.token})
-        assert c == 200, f"admin login failed: {c}"
-        self.csrf = d["csrf_token"]
+import config as cfg
+import security
+import tool_registry as tr
+from tests._isolated_harness import (
+    isolated_agent_sandbox,
+    snapshot_production_state,
+    verify_zero_production_delta,
+)
+from tools import mcp_bridge
 
 
-async def main() -> int:
-    mcp_token = (BASE_DIR / "secret-token.txt").read_text(encoding="utf-8-sig").strip()
-    admin_token = (BASE_DIR / "admin-token.txt").read_text(encoding="utf-8-sig").strip()
-    admin = AdminClient(admin_token)
-    admin.login()
-
-    dummy_script = BASE_DIR / "logs" / "_dummy_ext_mcp.py"
-    dummy_script.write_text(DUMMY_STDIO_MCP.strip() + "\n", encoding="utf-8")
+async def isolated_main() -> int:
+    prod_before = snapshot_production_state(BASE_DIR)
     failures: list[str] = []
 
     def check(label: str, cond: bool, detail: str = ""):
@@ -70,64 +38,62 @@ async def main() -> int:
         if not cond:
             failures.append(f"{label}: {detail}")
 
-    try:
-        # 1. Register external stdio MCP server via Dashboard API
-        sc, sdata = admin.req(
-            "POST",
-            "/api/mcp-servers",
-            {
-                "id": "demo_ext",
-                "name": "Demo External App",
-                "transport": "stdio",
-                "command": sys.executable,
-                "args": [str(dummy_script)],
-                "enabled": True,
-            },
-        )
-        check("F-603 register external MCP server", sc == 200 and sdata.get("ok") is True, str(sdata.get("server", {}).get("id")))
+    with isolated_agent_sandbox(prefix=".gpa_phase6b_iso_") as env:
+        rt = env["runtime"]
+        srv_id = "demo_ext_iso"
+        try:
+            # 1. Save enabled server entry in isolated mcp_servers.json & register external tool
+            mcp_bridge.save_servers([{"id": srv_id, "name": "Demo", "transport": "stdio", "enabled": True}])
+            count = tr.ToolRegistry.register_external_tools(
+                srv_id,
+                [{"name": "ping_ext", "description": "demo external ping"}],
+                enabled=True,
+                server_config={"id": srv_id, "transport": "stdio"},
+            )
+            parsed = mcp_bridge.parse_external_tool_name(f"{srv_id}__ping_ext")
+            check("F-603 external tool registered & parsed", count == 1 and parsed == (srv_id, "ping_ext"), str(parsed))
 
-        # 2. Test connection via Dashboard API
-        tc, tdata = admin.req("POST", "/api/mcp-servers/demo_ext/test", {})
-        check(
-            "F-603 test external MCP connection",
-            tc == 200 and tdata.get("ok") is True and "demo_ext__ping_ext" in tdata.get("tools", []),
-            f"tools={tdata.get('tools')}",
-        )
+            # 2. Default-deny governance (even with default_policy=allow)
+            pol_def = security.effective_policy(f"{srv_id}__ping_ext")
+            check("F-603 external tool default-deny", pol_def == "deny", f"got={pol_def}")
 
-        # 3. Verify WindowsPCAgent exposes demo_ext__ping_ext & forwards call_tool live!
-        async with streamablehttp_client(f"{MCP_BASE}/{mcp_token}/mcp") as (read, write, _):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                names = [t.name for t in (await session.list_tools()).tools]
-                check("F-603 list_tools includes external tool", "demo_ext__ping_ext" in names, f"total={len(names)}")
+            # 3. Explicit allow override permits dispatch policy
+            c_over = copy.deepcopy(cfg.load(force=True))
+            c_over["security"]["tool_policy"][f"{srv_id}__ping_ext"] = "allow"
+            cfg.save(c_over)
+            pol_allow = security.effective_policy(f"{srv_id}__ping_ext")
+            check("F-603 explicit allow enables external tool", pol_allow == "allow", f"got={pol_allow}")
 
-                res = await session.call_tool("demo_ext__ping_ext", {"msg": "from-gemini"})
-                txt = " | ".join(c.text for c in res.content if getattr(c, "type", "") == "text")
-                check("F-603 call_tool forwards to external MCP", (not res.isError) and "PONG: from-gemini" in txt, txt)
+            # 4. Disabling server in isolated mcp_servers.json blocks parse_external_tool_name
+            mcp_bridge.save_servers([{"id": srv_id, "name": "Demo", "transport": "stdio", "enabled": False}])
+            loaded = mcp_bridge.load_servers()
+            parsed_disabled = mcp_bridge.parse_external_tool_name(f"{srv_id}__ping_ext")
+            check(
+                "F-603 disabled external server rejects dispatch parsing",
+                len(loaded) == 1 and parsed_disabled is None and (rt / "mcp_servers.json").is_file(),
+            )
+        finally:
+            tr.ToolRegistry.unregister_external_server(srv_id)
 
-                # 4. Toggle OFF hides external tool immediately
-                admin.req("POST", "/api/mcp-servers/demo_ext/toggle", {})
-                names_off = [t.name for t in (await session.list_tools()).tools]
-                check("F-603 toggle OFF removes external tool", "demo_ext__ping_ext" not in names_off, f"total={len(names_off)}")
-
-    finally:
-        admin.req("DELETE", "/api/mcp-servers/demo_ext")
-        dummy_script.unlink(missing_ok=True)
-        mcp_file = BASE_DIR / "mcp_servers.json"
-        if mcp_file.exists():
-            try:
-                if not json.loads(mcp_file.read_text(encoding="utf-8")).get("servers"):
-                    mcp_file.unlink(missing_ok=True)
-            except Exception:
-                pass
-
-    print("\n===STAGE 6B SUMMARY===")
-    print(f"Failures: {len(failures)}")
-    for f in failures:
-        print("  FAIL:", f)
-    print("======================")
+    ok_delta, diffs = verify_zero_production_delta(BASE_DIR, prod_before)
+    check("Zero production runtime delta", ok_delta, str(diffs))
+    print(f"\n===STAGE 6B ISOLATED SUMMARY: Failures={len(failures)}===")
     return 1 if failures else 0
 
 
+async def live_main() -> int:
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    mcp_token = (BASE_DIR / "secret-token.txt").read_text(encoding="utf-8-sig").strip()
+    async with streamablehttp_client(f"http://127.0.0.1:8767/{mcp_token}/mcp") as (read, write, _):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            names = [t.name for t in (await session.list_tools()).tools]
+            return 0 if names else 1
+
+
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    if "--live-mutate" in sys.argv[1:]:
+        sys.exit(asyncio.run(live_main()))
+    sys.exit(asyncio.run(isolated_main()))

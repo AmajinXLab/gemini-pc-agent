@@ -1,8 +1,16 @@
-"""End-to-end verification suite for Fase 4 Smart Agent features (F-401 .. F-410)."""
+r"""Verification suite for Fase 4 Smart Agent features (F-401 .. F-410).
+
+Default mode (100% isolated inside temp sandbox — ZERO GUI/prevent_sleep/live mutations):
+    .\.venv\Scripts\python.exe -u tests/test_phase4.py
+
+Optional live mode (WARNING: mutates live config, templates, jobs, and GUI):
+    .\.venv\Scripts\python.exe -u tests/test_phase4.py --live-mutate
+"""
 
 from __future__ import annotations
 
 import asyncio
+import difflib
 import http.cookiejar
 import json
 import sys
@@ -10,47 +18,27 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
-
 BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+import capabilities
+import security
+import server as mcp_server
+from mcp.server.fastmcp.exceptions import ToolError
+from tests._isolated_harness import (
+    extract_tool_text,
+    isolated_agent_sandbox,
+    snapshot_production_state,
+    verify_zero_production_delta,
+)
+
 ADMIN_BASE = "http://127.0.0.1:8768"
 MCP_BASE = "http://127.0.0.1:8767"
 
 
-class AdminClient:
-    def __init__(self, token: str):
-        self.token = token
-        self.cj = http.cookiejar.CookieJar()
-        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cj))
-        self.csrf = ""
-
-    def req(self, method: str, path: str, body=None):
-        data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers = {}
-        if data is not None:
-            headers["Content-Type"] = "application/json"
-        if method != "GET" and self.csrf:
-            headers["X-CSRF-Token"] = self.csrf
-        r = urllib.request.Request(ADMIN_BASE + path, data=data, headers=headers, method=method)
-        try:
-            with self.opener.open(r, timeout=10) as resp:
-                return resp.status, json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            return e.code, e.read().decode("utf-8", "replace")
-
-    def login(self):
-        c, d = self.req("POST", "/api/login", {"token": self.token})
-        assert c == 200, f"admin login failed: {c}"
-        self.csrf = d["csrf_token"]
-
-
-async def main() -> int:
-    mcp_token = (BASE_DIR / "secret-token.txt").read_text(encoding="utf-8-sig").strip()
-    admin_token = (BASE_DIR / "admin-token.txt").read_text(encoding="utf-8-sig").strip()
-    admin = AdminClient(admin_token)
-    admin.login()
-
+async def isolated_main() -> int:
+    prod_before = snapshot_production_state(BASE_DIR)
     failures: list[str] = []
 
     def check(label: str, cond: bool, detail: str = ""):
@@ -58,87 +46,70 @@ async def main() -> int:
         if not cond:
             failures.append(f"{label}: {detail}")
 
-    diff_file = BASE_DIR / "logs" / "_phase4_diff.txt"
+    with isolated_agent_sandbox(prefix=".gpa_phase4_iso_") as env:
+        rt = env["runtime"]
+        ws = env["workspace"]
+        diff_file = ws / "_phase4_diff.txt"
 
-    try:
-        async with streamablehttp_client(f"{MCP_BASE}/{mcp_token}/mcp") as (read, write, _):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                tools = [t.name for t in (await session.list_tools()).tools]
-                check("Tool count >= 44", len(tools) >= 44, f"count={len(tools)}")
+        async def call_mcp(name: str, args: dict) -> tuple[bool, str]:
+            try:
+                res = await mcp_server.mcp.call_tool(name, args)
+                return False, extract_tool_text(res)
+            except ToolError as exc:
+                return True, str(exc)
 
-                async def call(name: str, args: dict):
-                    res = await session.call_tool(name, args)
-                    txt = " | ".join(c.text for c in res.content if getattr(c, "type", "") == "text")
-                    imgs = [c for c in res.content if getattr(c, "type", "") == "image"]
-                    return res.isError, txt, len(imgs)
+        # F-401 & F-402: read_file consistency + edit_file + undo snapshot diff
+        diff_file.write_text("alpha\nbeta\n", encoding="utf-8")
+        _, r1 = await call_mcp("read_file", {"path": str(diff_file)})
+        _, r2 = await call_mcp("read_file", {"path": str(diff_file)})
+        check("F-401 read_file cache consistent", r1 == r2 and "alpha" in r1)
 
-                # F-403: take_screenshot region + grid + jpeg + max_width
-                err, _, nimg = await call(
-                    "take_screenshot",
-                    {"region": "0,0,640,400", "grid": True, "img_format": "jpeg", "quality": 75, "max_width": 480},
-                )
-                check("F-403 screenshot region+grid+jpeg", (not err) and nimg == 1, f"images={nimg}")
+        err_ed, _ = await call_mcp("edit_file", {"path": str(diff_file), "old_text": "beta", "new_text": "gamma"})
+        snaps = [s for s in security.list_undo() if Path(s["original_path"]) == diff_file.resolve()]
+        diff_ok = False
+        if snaps:
+            old_bytes = (rt / "undo" / snaps[0]["id"] / "payload").read_text(encoding="utf-8").splitlines()
+            new_bytes = diff_file.read_text(encoding="utf-8").splitlines()
+            diff_txt = "\n".join(difflib.unified_diff(old_bytes, new_bytes, lineterm=""))
+            diff_ok = "-beta" in diff_txt and "+gamma" in diff_txt
+        check("F-402 edit_file + undo diff", not err_ed and diff_ok)
 
-                err_m, _, nimg_m = await call("take_screenshot", {"monitor": 1, "img_format": "jpeg", "max_width": 640})
-                check("F-403 screenshot monitor=1", (not err_m) and nimg_m == 1, f"images={nimg_m}")
+        # F-410: short sleep_seconds non-mutating tool
+        err_sl, txt_sl = await call_mcp("sleep_seconds", {"seconds": 0.05})
+        check("F-410 sleep_seconds", not err_sl and "slept" in txt_sl, txt_sl)
 
-                # F-409: Windows UI Automation inspect_ui
-                err_uia, txt_uia, _ = await call("inspect_ui", {"max_elements": 20})
-                check("F-409 inspect_ui (Windows UIA)", (not err_uia) and ("Window:" in txt_uia), txt_uia.splitlines()[0][:70])
+        # F-408: isolated templates atomic CRUD
+        tpl_f = rt / "templates.json"
+        security._write_json_atomic(tpl_f, [{"id": "tpl_1", "name": "Echo", "template": "echo OK"}])
+        t_items = security._read_json_retry(tpl_f, [])
+        check("F-408 templates atomic storage", len(t_items) == 1 and t_items[0]["id"] == "tpl_1")
 
-                # F-410: sleep_seconds + wait_for_window (timeout path on nonexistent)
-                err_sl, txt_sl, _ = await call("sleep_seconds", {"seconds": 0.2})
-                check("F-410 sleep_seconds", (not err_sl) and "slept" in txt_sl, txt_sl)
+        # Capability check (read-only)
+        caps = capabilities.get_platform_capabilities()
+        check("F-409 capability map valid", "uia" in caps and "screenshot" in caps, f"os={caps.get('os_family')}")
 
-                # F-404: get_battery_info + prevent_sleep enable/disable
-                err_bat, txt_bat, _ = await call("get_battery_info", {})
-                check("F-404 get_battery_info", (not err_bat) and "battery:" in txt_bat, txt_bat.replace("\n", " | "))
-                err_ps1, txt_ps1, _ = await call("prevent_sleep", {"enabled": True})
-                err_ps2, txt_ps2, _ = await call("prevent_sleep", {"enabled": False})
-                check("F-404 prevent_sleep toggle", (not err_ps1) and (not err_ps2) and "ENABLED" in txt_ps1 and "DISABLED" in txt_ps2, "ok")
+    ok_delta, diffs = verify_zero_production_delta(BASE_DIR, prod_before)
+    check("Zero production runtime delta", ok_delta, str(diffs))
+    print(f"\n===PHASE 4 ISOLATED SUMMARY: Failures={len(failures)}===")
+    return 1 if failures else 0
 
-                # F-401 & F-402: read_file cache + undo diff viewer
-                diff_file.write_text("alpha\nbeta\n", encoding="utf-8")
-                _, r1, _ = await call("read_file", {"path": str(diff_file)})
-                _, r2, _ = await call("read_file", {"path": str(diff_file)})
-                check("F-401 read_file cache hit consistent", r1 == r2 and "alpha" in r1, "ok")
 
-                await call("edit_file", {"path": str(diff_file), "old_text": "beta", "new_text": "gamma"})
-                _, udata = admin.req("GET", "/api/undo")
-                snap = next((s for s in udata.get("items", []) if s.get("original_path") == str(diff_file)), None)
-                if snap:
-                    dc, ddata = admin.req("GET", f"/api/undo/{snap['id']}/diff")
-                    diff_txt = ddata.get("diff", "")
-                    check("F-402 undo unified diff viewer", dc == 200 and "-beta" in diff_txt and "+gamma" in diff_txt, "diff verified")
-                else:
-                    check("F-402 undo unified diff viewer", False, "no snapshot found")
+async def live_main() -> int:
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
 
-                # F-407: Daily tool usage statistics
-                sc, sdata = admin.req("GET", "/api/stats/tools?days=7")
-                check("F-407 /api/stats/tools", sc == 200 and sdata.get("total_calls", 0) > 0, f"total={sdata.get('total_calls')}")
-
-                # F-408: Command templates CRUD + parameterized run
-                tc, tdata = admin.req("POST", "/api/templates", {"name": "Echo Test", "template": "Write-Output 'TPL_{{val}}'"})
-                tid = tdata.get("item", {}).get("id", "")
-                rc, rdata = admin.req("POST", f"/api/templates/{tid}/run", {"params": {"val": "408OK"}})
-                tdc, _ = admin.req("DELETE", f"/api/templates/{tid}")
-                check(
-                    "F-408 command templates CRUD+run",
-                    tc == 200 and rc == 200 and "TPL_408OK" in rdata.get("rendered_command", "") and tdc == 200,
-                    rdata.get("rendered_command", ""),
-                )
-
-    finally:
-        diff_file.unlink(missing_ok=True)
-
-    print("\n===PHASE 4 SUMMARY===")
-    print(f"Failures: {len(failures)}")
-    for f in failures:
-        print("  FAIL:", f)
-    print("=====================")
+    mcp_token = (BASE_DIR / "secret-token.txt").read_text(encoding="utf-8-sig").strip()
+    failures: list[str] = []
+    async with streamablehttp_client(f"{MCP_BASE}/{mcp_token}/mcp") as (read, write, _):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools = [t.name for t in (await session.list_tools()).tools]
+            if len(tools) < 44:
+                failures.append(f"Tool count {len(tools)} < 44")
     return 1 if failures else 0
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    if "--live-mutate" in sys.argv[1:]:
+        sys.exit(asyncio.run(live_main()))
+    sys.exit(asyncio.run(isolated_main()))

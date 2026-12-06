@@ -283,12 +283,13 @@ Add strictly read-only CLI diagnostic entry points (`./start.sh --doctor`, `.\st
 
 ---
 
-### Phase 6 — Automated Testing & Release Hardening
+### Phase 6 — Automated Testing & Release Hardening (`M6`)
 
 - **Priority:** Critical before release (`P0` gate)
 - **Addresses:** Regression prevention for all incidents (`INC-001`..`INC-008`)
-- **Dependency:** Phase 0–5
-- **Primary Components:** Test suites (`tests/`), GitHub Actions CI & Release workflows (`.github/workflows/`), release documentation
+- **Current Status:** **IMPLEMENTED & VERIFIED ON BRANCH `phase1-security-hardening` (`T-020`–`T-021` DONE — all 21 suites green + `release_gate.py` PASS; `T-022` tag/release awaiting explicit `G7` user approval)**
+- **Dependency:** Phase 0–5 (`M0`–`M5`)
+- **Primary Components:** `tests/_isolated_harness.py` (new), all 9 legacy suites in `tests/`, `release_gate.py` (new), `tests/test_release_gate.py` (new), `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `docs/RELEASE-CHECKLIST.md` (new)
 
 **Scope:**
 

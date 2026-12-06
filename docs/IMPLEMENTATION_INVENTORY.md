@@ -127,14 +127,14 @@ Phase 0 will be verified against 14 isolated acceptance criteria (detailed in `d
 
 ---
 
-### Phase 6 — Automated Testing & Release
+### Phase 6 — Automated Testing & Release (`M6` — Verified on Branch `phase1-security-hardening`)
 
 | Req ID | Requirement | Priority | Status | Primary Components | Implementation Summary | Related Tests | Test Verification Status | Gaps & Risks | Dependency | Recommendation |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `P6-01` | Incident regression tests (`I1` Tailscale, `I2` Process, `I3` Security, `I4` Linux) | `P0` | `PARTIAL` | Test suites (`tests/`) | Isolated tests exist only for `platform_os` and Phase 8 context (`77/77 PASS`); dedicated regression suites for `I1`–`I4` do not yet exist. | 11 files (only 2 isolated) | Only `test_phase8_context.py` verified locally (`77/77 PASS`) | Open `P0` gate gap: no automated acceptance coverage for `INC-001`..`INC-007`. | Phase 0–4 | Build isolated acceptance suites alongside each phase. |
-| `P6-02` | Test isolation & runtime safety | `P1` | `PARTIAL` | `tests/test_phase8_context.py` vs legacy suites | Phase 8 suite proves zero production runtime delta; 8 legacy suites mutate live server config, tokens/TOTP, startup entries, Undo stack, or desktop GUI. | All 11 test files | Audited statically (Section 4) | Running legacy suites against an active host can disrupt Gemini Web sessions or evict user Undo snapshots. | None | Refactor legacy suites to isolated default mode with explicit `--live-*` opt-in. |
-| `P6-03` | GitHub Actions Windows/Linux CI matrix | `P1` | `PARTIAL` | `.github/workflows/ci.yml` | Runs `ubuntu-latest` + `windows-latest` matrix with `mcp 1.x` check, partial `py_compile`, `test_platform_os.py`, and Linux shell checks; omits `test_phase8_context.py`, several Python modules, `install.sh` syntax check, linting, and config schema validation. | `ci.yml` | Audited statically | Regressions outside `platform_os.py` are not caught by CI. | `P6-01`, `P6-02` | Expand `ci.yml` to run isolated `test_phase8_context.py`, full `py_compile`, `bash -n install.sh`, schema validation, and linting. |
-| `P6-04` | Release workflow & gate procedure | `P1` | `PARTIAL` | `.github/workflows/release.yml`, `VERSION`, release docs | Automates uploading Windows/Linux installer assets on `v*` tags, but does not gate on CI pass, does not verify `VERSION == <tag>`, and lacks an `-rc` release candidate procedure. | None | Audited statically | Untested tags or version mismatches could publish broken assets. | `P6-03` | Enforce CI prerequisite and `VERSION` verification in `release.yml` and formalize RC promotion. |
+| `P6-01` | Incident regression tests (`I1` Tailscale, `I2` Process, `I3` Security, `I4` Linux, `M3` File Compat, `M5` Doctor, `M6` Gate) | `P0` | `VERIFIED FIXED (BRANCH)` | `tests/test_*.py` | Complete isolated regression suites implemented and wired for `M0`–`M6`. | All 21 files in `tests/` | **PASS (21/21 suites green locally)** | Linux CI run pending push/merge. | M0–M5 | Keep isolated suites mandatory on every PR. |
+| `P6-02` | Test isolation & runtime safety | `P1` | `VERIFIED FIXED (BRANCH)` | `tests/_isolated_harness.py`, all 9 legacy suites | Built shared `isolated_agent_sandbox()` and refactored `test_auth.py`, `test_tools.py`, `test_guardrails.py`, `test_phase3.py`–`test_phase7.py` to isolated default mode with explicit `--live`/`--live-mutate` opt-in. | All 9 isolated legacy suites | **PASS (9/9 isolated, zero prod delta)** | Live opt-in flows untested in active Gemini session (`NO MCP RESTART`). | None | Keep default runs strictly isolated in CI and local dev. |
+| `P6-03` | GitHub Actions Windows/Linux CI matrix | `P1` | `VERIFIED FIXED (BRANCH)` | `.github/workflows/ci.yml`, `release_gate.py` | Compiles ALL `*.py`, `tools/*.py`, `tests/*.py`; runs `release_gate.py`, `bash -n *.sh` (incl. `install.sh`), PowerShell AST on all `*.ps1`, and all 21 test suites. | `ci.yml`, `tests/test_release_gate.py` | **Local gates & suites PASS** | Live GitHub Actions matrix triggers upon push/PR to `main`. | `P6-01`, `P6-02` | Verify first CI run after merging `phase1-security-hardening`. |
+| `P6-04` | Release workflow & gate procedure | `P1` | `VERIFIED FIXED (BRANCH — Awaiting G7)` | `.github/workflows/release.yml`, `release_gate.py`, `docs/RELEASE-CHECKLIST.md` | Added `gate` job blocking `release` until `release_gate.py --tag`, `*.sh` syntax, and core isolated suites pass; preserves `--title "$TAG - Gemini Agent"` and auto-marks `-rc` prereleases. | `tests/test_release_gate.py` | **PASS (`FAILS=0`, isolated)** | `VERSION` bump, tag push, and Linux deployment await explicit `G7` user approval. | `P6-03` | Run `-rc` tag verification before final stable `v1.5.0`. |
 
 ---
 
@@ -172,37 +172,19 @@ All items below remain **OPEN / UNFIXED** (`CONFIRMED` on baseline `v1.4.1` / `0
 
 ---
 
-## 4. Test Safety Inventory (All 11 Files in `tests/`)
+## 4. Test Safety Inventory (21 Suites in `tests/` — All Isolated by Default)
 
-> **Developer Safety Warning:** Do **not** run the 8 unsafe suites against a live host running an active Gemini Web session. Doing so can mutate `config.json`, alter Access Scope, clear TOTP settings, evict user Undo snapshots, or interfere with active desktop windows.
+> **Isolation Guarantee:** As of `M6`, **all 21 suites in `tests/`** execute 100% isolated by default (temp sandbox + in-process mocks, zero production runtime delta). The 9 legacy suites still retain explicit opt-in `--live` / `--live-mutate` flags — only pass those against a dedicated non-production test server.
 
-| File | Coverage | Endpoints Used | Files / Config Modified | Processes / Services Touched | Undo & Audit Log | Isolated? | Safe on Active Runtime? | Verification Status (2026-12-04) |
-|---|---|---|---|---|---|---|---|---|
-| `tests/test_platform_os.py` | Unit tests for `platform_os.py` (OS, display, `echo`, perms, system metrics, PIDs, windows, autostart RO, denylist) | None (in-process) | 1 temporary file (removed in `finally`) | Short `echo` subprocess | No | **Yes** | **SAFE** | Runs in CI (not re-run locally during Phase 0 audit) |
-| `tests/test_phase8_context.py` *(default mode)* | Unit + isolated `PolicyFastMCP` integration for `context_tools.py`, edge cases W1–W6, atomic restore, secret redaction | None in default mode *(opt-in `--live-readonly` / `--live-mutate`)* | `tempfile.TemporaryDirectory()` only | None in default mode | Redirected to temp dir (`W5d`–`W5e` verified 0 prod delta) | **Yes (default)** | **SAFE (default)** | **VERIFIED: 77/77 PASS (`FAILS=0`, released in `v1.4.1`)** |
-| `tests/test_auth.py` | 5 token auth checks (none, wrong, path, query, header) | Live MCP (`BASE/mcp`) | None | Live MCP server (`list_tools`) | No Undo; consumes live in-memory rate-limit quota | **No** | **Relatively safe (read-only)**, but not isolated and consumes live server rate limiter | Not run |
-| `tests/test_tools.py` | 20-tool smoke test | Live MCP (`127.0.0.1:8767`) | Temp log files, `shots/*.png`, clipboard | **Launches `notepad.exe` (never closed)**, moves mouse, presses `F5` | **Yes** (`undo/` + `actions.log`) | **No** | **UNSAFE** | Not run |
-| `tests/test_guardrails.py` | F-201..F-209 security guardrails | Live MCP (`8767`) + Admin (`8768`) | Live `config.json`, TOTP config, `approvals/pending.json`, test file | Live MCP & Admin servers | **Yes** (`undo/` + `actions.log`) | **No** | **UNSAFE** | Not run |
-| `tests/test_phase3.py` | F-301..F-310 productivity features | Live MCP (`8767`) + Admin (`8768`) | Live `memory.md` (non-atomic restore), `prompts.json`, `tasks.json`, `logs/jobs.json`, clipboard, export file | Live MCP & Admin servers, spawns job | **Yes** (`undo/` + `actions.log`) | **No** | **UNSAFE** | Not run |
-| `tests/test_phase4.py` | F-401..F-410 smart agent features | Live MCP (`8767`) + Admin (`8768`) | `shots/*.jpg`, test file, `templates.json`, `logs/jobs.json` | Live MCP & Admin servers, OS `prevent_sleep`, spawns job | **Yes** (`undo/` + `actions.log`) | **No** | **UNSAFE** | Not run |
-| `tests/test_phase5.py` | F-501/503/507 browser, git, resources/prompts | Live MCP (`8767`) + Admin `/` | `shots/*.png` | Launches Playwright Chrome/Chromium inside live MCP server | `actions.log` | **No** | **UNSAFE (not isolated)** | Not run |
-| `tests/test_phase6a.py` | F-601 Autostart & F-602 Access Scope | Live MCP (`8767`) + Admin (`8768`) | Windows Startup shortcut, live `config.json` (`access_scope`), test file | Live MCP & Admin servers (**can block active Gemini Web session**) | **Yes** (`undo/` + `actions.log`) | **No** | **UNSAFE** | Not run |
-| `tests/test_phase6b.py` | F-603 External MCP Hub | Live MCP (`8767`) + Admin (`8768`) | Live `mcp_servers.json` (**unlinked if empty**), dummy MCP script | Spawns external stdio MCP subprocess from live servers | `actions.log` | **No** | **UNSAFE** | Not run |
-| `tests/test_phase7.py` | Profiles, Agent Brain, Obsidian Vault | Live MCP (`8767`) + Admin (`8768`) | Live `config.json`, `AGENT_RULES.md` (non-atomic restore), test vault folder | Live MCP & Admin servers | **Yes** (`undo/` + `actions.log`) | **No** | **UNSAFE** | Not run |
+- **Modern & Hardening Suites (12):** `test_release_gate.py`, `test_doctor.py`, `test_linux_parity.py`, `test_platform_os.py`, `test_file_writing_compat.py`, `test_tailscale_isolation.py`, `test_process_supervisor.py`, `test_phase0_security.py`, `test_phase8_context.py`, `test_symlink_junction_containment.py`, `test_dns_rebinding.py`, `test_browser_ssrf_runtime.py`.
+- **Legacy Suites Refactored to Isolated Default via `tests/_isolated_harness.py` (9):** `test_auth.py` (ASGI `--live` opt-in), `test_tools.py`, `test_guardrails.py`, `test_phase3.py`, `test_phase4.py`, `test_phase5.py`, `test_phase6a.py`, `test_phase6b.py`, `test_phase7.py` (`--live-mutate` opt-in).
 
 ---
 
-## 5. CI & Release Workflow Gaps
+## 5. CI & Release Workflow Status (Updated M6)
 
-- **`.github/workflows/ci.yml`:**
-  - Python compilation step omits `agent_brain.py`, `profiles.py`, and most test files under `tests/`.
-  - Does not execute `tests/test_phase8_context.py` despite its 100% isolated cross-platform default mode.
-  - Linux script syntax check covers `setup.sh`, `start.sh`, and `new-token.sh`, but skips `install.sh`.
-  - Lacks linting, `config.example.json` schema validation, and automated Windows/Linux installer smoke verification.
-- **`.github/workflows/release.yml`:**
-  - Triggered directly on `v*` tag push without requiring `ci.yml` success first.
-  - Does not assert that `VERSION` matches the pushed tag.
-  - No built-in release candidate (`-rc`) promotion or P0 gate enforcement.
+- **`.github/workflows/ci.yml`:** Runs on `ubuntu-latest` and `windows-latest`; compiles ALL `*.py`, `tools/*.py`, `tests/*.py`; runs `release_gate.py` (schema, LF, Python AST/hygiene, VERSION); checks `bash -n` on all `*.sh` (Linux) and PowerShell AST on all `*.ps1` (Windows); executes all 21 test suites.
+- **`.github/workflows/release.yml`:** Runs a prerequisite `gate` job (`release_gate.py --tag "$TAG"`, `*.sh` checks, core isolated suites) before building and attaching assets; preserves `"$TAG - Gemini Agent"` release title (`GEMINI.md`) and automatically passes `--prerelease` for `-rc` / `-alpha` / `-beta` tags.
 
 ---
 

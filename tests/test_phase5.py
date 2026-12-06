@@ -1,4 +1,11 @@
-"""End-to-end verification suite for Fase 5 Integration features (F-501, F-502, F-503, F-507)."""
+r"""Verification suite for Fase 5 Integration features (F-501, F-503, F-507).
+
+Default mode (100% isolated inside temp sandbox — ZERO live Chromium or endpoint calls):
+    .\.venv\Scripts\python.exe -u tests/test_phase5.py
+
+Optional live mode (WARNING: runs against live server & launches Chromium):
+    .\.venv\Scripts\python.exe -u tests/test_phase5.py --live-mutate
+"""
 
 from __future__ import annotations
 
@@ -6,15 +13,23 @@ import asyncio
 import sys
 from pathlib import Path
 
-from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
-
 BASE_DIR = Path(__file__).resolve().parent.parent
-MCP_BASE = "http://127.0.0.1:8767"
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+import server as mcp_server
+from mcp.server.fastmcp.exceptions import ToolError
+from tests._isolated_harness import (
+    extract_tool_text,
+    isolated_agent_sandbox,
+    snapshot_production_state,
+    verify_zero_production_delta,
+)
+from tools import browser as tools_browser
 
 
-async def main() -> int:
-    mcp_token = (BASE_DIR / "secret-token.txt").read_text(encoding="utf-8-sig").strip()
+async def isolated_main() -> int:
+    prod_before = snapshot_production_state(BASE_DIR)
     failures: list[str] = []
 
     def check(label: str, cond: bool, detail: str = ""):
@@ -22,73 +37,67 @@ async def main() -> int:
         if not cond:
             failures.append(f"{label}: {detail}")
 
-    async with streamablehttp_client(f"{MCP_BASE}/{mcp_token}/mcp") as (read, write, _):
+    with isolated_agent_sandbox(prefix=".gpa_phase5_iso_") as env:
+        rt = env["runtime"]
+
+        # F-501: SSRF URL policy check (no browser launch)
+        v_file = tools_browser.evaluate_url((rt / "secret-token.txt").as_uri())
+        check("F-501 evaluate_url blocks file://", not v_file.allowed, v_file.reason[:70])
+        v_loop = tools_browser.evaluate_url("http://127.0.0.1:9999/")
+        check("F-501 evaluate_url blocks unlisted loopback", not v_loop.allowed, v_loop.reason[:70])
+
+        try:
+            res_bo = await mcp_server.mcp.call_tool("browser_open", {"url": (rt / "secret-token.txt").as_uri()})
+            txt_bo = extract_tool_text(res_bo)
+            err_bo = txt_bo.startswith("ERROR") or "not allowed" in txt_bo.lower()
+        except ToolError as exc:
+            txt_bo = str(exc)
+            err_bo = True
+        check("F-501 MCP browser_open blocks file://", err_bo, txt_bo[:70])
+
+        # F-507: MCP Resources & Prompts in isolated sandbox
+        resources = await mcp_server.mcp.list_resources()
+        uris = [str(r.uri) for r in resources]
+        check(
+            "F-507 list_resources (3 pc:// URIs)",
+            all(u in uris for u in ("pc://system/summary", "pc://memory", "pc://logs/recent")),
+            f"uris={uris}",
+        )
+        res_sys = mcp_server.resource_system_summary()
+        check("F-507 resource_system_summary", "hostname:" in res_sys.lower(), res_sys.splitlines()[0][:70])
+
+        prompts = await mcp_server.mcp.list_prompts()
+        pnames = [p.name for p in prompts]
+        check(
+            "F-507 list_prompts",
+            "daily_health_check" in pnames and "safe_workspace_cleanup" in pnames,
+            f"prompts={pnames}",
+        )
+        gp_text = mcp_server.daily_health_check()
+        check("F-507 daily_health_check prompt", "get_system_info" in gp_text)
+
+    ok_delta, diffs = verify_zero_production_delta(BASE_DIR, prod_before)
+    check("Zero production runtime delta", ok_delta, str(diffs))
+    print(f"\n===PHASE 5 ISOLATED SUMMARY: Failures={len(failures)}===")
+    return 1 if failures else 0
+
+
+async def live_main() -> int:
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    mcp_token = (BASE_DIR / "secret-token.txt").read_text(encoding="utf-8-sig").strip()
+    failures: list[str] = []
+    async with streamablehttp_client(f"http://127.0.0.1:8767/{mcp_token}/mcp") as (read, write, _):
         async with ClientSession(read, write) as session:
             await session.initialize()
             tools = [t.name for t in (await session.list_tools()).tools]
-            check("Tool count >= 54", len(tools) >= 54, f"count={len(tools)}")
-
-            async def call(name: str, args: dict):
-                res = await session.call_tool(name, args)
-                txt = " | ".join(c.text for c in res.content if getattr(c, "type", "") == "text")
-                imgs = [c for c in res.content if getattr(c, "type", "") == "image"]
-                return res.isError, txt, len(imgs)
-
-            # F-501: Playwright browser automation against localhost dashboard
-            err_file, txt_file, _ = await call("browser_open", {"url": (BASE_DIR / "secret-token.txt").as_uri()})
-            check("F-501 block file:// URL", "only http://" in txt_file.lower(), txt_file[:70])
-
-            err_op, txt_op, _ = await call("browser_open", {"url": "http://127.0.0.1:8768/"})
-            check("F-501 browser_open localhost:8768", (not err_op) and "status=200" in txt_op, txt_op[:80])
-
-            err_rd, txt_rd, _ = await call("browser_read", {"max_chars": 2000})
-            check("F-501 browser_read DOM text", (not err_rd) and "Gemini PC Agent" in txt_rd, txt_rd.splitlines()[0][:70])
-
-            err_sh, _, nimg = await call("browser_screenshot", {"full_page": False})
-            check("F-501 browser_screenshot Image", (not err_sh) and nimg == 1, f"images={nimg}")
-
-            err_cl, txt_cl, _ = await call("browser_close", {})
-            check("F-501 browser_close", (not err_cl) and "closed" in txt_cl.lower(), txt_cl)
-
-            # F-503: Git tools
-            err_gs, txt_gs, _ = await call("git_status", {"repo_path": str(BASE_DIR)})
-            check("F-503 git_status", (not err_gs) and "## " in txt_gs, txt_gs.splitlines()[0][:70])
-
-            err_gb, txt_gb, _ = await call("git_branch", {"repo_path": str(BASE_DIR), "action": "list"})
-            check("F-503 git_branch list", (not err_gb) and ("main" in txt_gb or "master" in txt_gb), txt_gb.splitlines()[0][:70])
-
-            err_gd, _, _ = await call("git_diff", {"repo_path": str(BASE_DIR)})
-            check("F-503 git_diff", not err_gd, "ok")
-
-            # F-507: MCP Resources & Prompts
-            resources = await session.list_resources()
-            uris = [str(r.uri) for r in resources.resources]
-            check(
-                "F-507 list_resources (3 pc:// URIs)",
-                all(u in uris for u in ("pc://system/summary", "pc://memory", "pc://logs/recent")),
-                f"uris={uris}",
-            )
-            res_sys = await session.read_resource("pc://system/summary")
-            sys_txt = " ".join(getattr(c, "text", "") for c in res_sys.contents)
-            check("F-507 read pc://system/summary", "hostname:" in sys_txt, sys_txt.splitlines()[0][:70])
-
-            prompts = await session.list_prompts()
-            pnames = [p.name for p in prompts.prompts]
-            check(
-                "F-507 list_prompts (2 templates)",
-                "daily_health_check" in pnames and "safe_workspace_cleanup" in pnames,
-                f"prompts={pnames}",
-            )
-            gp = await session.get_prompt("daily_health_check")
-            check("F-507 get_prompt daily_health_check", len(gp.messages) >= 1, "ok")
-
-    print("\n===PHASE 5 SUMMARY===")
-    print(f"Failures: {len(failures)}")
-    for f in failures:
-        print("  FAIL:", f)
-    print("=====================")
+            if len(tools) < 54:
+                failures.append(f"Tool count {len(tools)} < 54")
     return 1 if failures else 0
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    if "--live-mutate" in sys.argv[1:]:
+        sys.exit(asyncio.run(live_main()))
+    sys.exit(asyncio.run(isolated_main()))

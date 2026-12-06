@@ -127,3 +127,18 @@
   - `pytest tests/test_browser_ssrf_runtime.py -v`: `38 passed in 37.93s` (`exit 0`)
   - *Scope note:* Live Linux `./start.sh --doctor` and live POSIX `chmod 600` checks await `ubuntu-latest` CI or Linux host run.
 - **Handoff Notes:** `M5` is complete and verified on `phase1-security-hardening`. Ready for user decision: proceed to **`M6` (Automated Testing, Legacy Isolation & Release Hardening)** or merge/release **`M0`–`M5`** (`T-005`).
+
+## 2026-12-06 — Session 7: Milestone M6 Implementation & Verification (Testing Isolation, CI & Release Hardening)
+- **Focus:** Implement and verify `M6` (`T-020`–`T-021` DONE; `T-022` ready & gated) by isolating all 9 legacy suites, adding `release_gate.py`, and hardening CI + release workflows.
+- **Completed & Verified:**
+  - Created `tests/_isolated_harness.py` (`isolated_agent_sandbox`, `snapshot_production_state`, `verify_zero_production_delta`) and refactored all 9 legacy test suites (`test_auth.py`, `test_tools.py`, `test_guardrails.py`, `test_phase3.py`–`test_phase7.py`) to 100% isolated default execution with explicit `--live`/`--live-mutate` opt-in.
+  - Created `release_gate.py` and `tests/test_release_gate.py` verifying `config.example.json` schema/invariants, LF shell scripts, Python AST & conflict marker hygiene, SemVer `VERSION == tag`, and `.github/workflows/release.yml` `"$TAG - Gemini Agent"` title policy.
+  - Expanded `.github/workflows/ci.yml` (dynamic `*.py`/`tools/*.py`/`tests/*.py` compile, `release_gate.py`, `bash -n *.sh` on Linux, `.ps1` AST on Windows, all 21 test suites) and hardened `.github/workflows/release.yml` (`gate` job before `release` + automatic `--prerelease` for `-rc` tags) plus added `docs/RELEASE-CHECKLIST.md`.
+- **Verification Evidence (`D:\jalal\Gemini-PC-Agent\.venv\Scripts\python.exe` in `wt-phase1`):**
+  - PowerShell AST check (all 6 `*.ps1`): `0` parse errors; all 5 `*.sh` verified pure LF
+  - `release_gate.py`: `RELEASE_GATE=PASS` (`exit 0`)
+  - `py_compile` (50 files): `50/50 PASS` (`exit 0`)
+  - Core & hardening suites (12/12 PASS): `test_release_gate` (`FAILS=0`), `test_doctor` (`FAILS=0`), `test_linux_parity` (`FAILS=0`), `test_platform_os` (`Failures: 0`), `test_file_writing_compat` (`FAILS=0`), `test_tailscale_isolation` (`43/43`), `test_process_supervisor` (`23/23`), `test_phase0_security` (`FAILS=0`), `test_phase8_context` (`FAILS=0`), `test_symlink_junction_containment` (`14/14`), `test_dns_rebinding` (`27/27`), `pytest test_browser_ssrf_runtime.py` (`38 passed`)
+  - Isolated legacy suites (9/9 PASS, zero production delta): `test_auth` (`Failures: 0`), `test_tools` (`11/11`), `test_guardrails` (`Failures=0`), `test_phase3` (`Failures=0`), `test_phase4` (`Failures=0`), `test_phase5` (`Failures=0`), `test_phase6a` (`Failures=0`), `test_phase6b` (`Failures=0`), `test_phase7` (`FAILS=0`)
+  - *Scope note:* Linux CI execution (`ubuntu-latest` matrix + `release.yml`) awaits GitHub Actions run after merge/push (`G7`).
+- **Handoff Notes:** All planned engineering milestones `M0`–`M6` are DONE and verified on `phase1-security-hardening`. Ready for user **`G7` Merge & Release Decision** (`v1.5.0-rc.1` or `v1.5.0`). `M-INV` (`INC-008`) remains `BLOCKED — USER APPROVAL REQUIRED`.

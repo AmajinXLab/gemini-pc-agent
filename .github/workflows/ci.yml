@@ -37,56 +37,25 @@ jobs:
           "$VENV_PY" -m pip install -r requirements.txt -q
           "$VENV_PY" -c "from importlib.metadata import version; v=version('mcp'); assert v.startswith('1.'), v; print('mcp version:', v)"
 
-      - name: Compile Python sources
+      - name: Compile all Python sources
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
-          "$VENV_PY" -m py_compile platform_os.py config.py capabilities.py doctor.py file_io.py security.py tailscale_manager.py process_supervisor.py watchdog.py admin.py server.py tool_registry.py tools/*.py tests/test_platform_os.py tests/test_tailscale_isolation.py tests/test_process_supervisor.py tests/test_file_writing_compat.py tests/test_linux_parity.py tests/test_doctor.py tests/test_symlink_junction_containment.py tests/test_dns_rebinding.py
+          "$VENV_PY" -m py_compile *.py tools/*.py tests/*.py
 
-      - name: Run platform_os tests
+      - name: Run release gate validator (schema, shell LF, AST, VERSION)
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
-          "$VENV_PY" tests/test_platform_os.py
-
-      - name: Run Tailscale port isolation tests
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
-          "$VENV_PY" tests/test_tailscale_isolation.py
-
-      - name: Run Process Supervisor tests
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
-          "$VENV_PY" tests/test_process_supervisor.py
-
-      - name: Run M3 file-writing compatibility tests
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
-          "$VENV_PY" tests/test_file_writing_compat.py
-
-      - name: Run M4 Linux parity & capability tests
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
-          "$VENV_PY" tests/test_linux_parity.py
-
-      - name: Run M5 self-diagnostic (--doctor) tests
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
-          "$VENV_PY" tests/test_doctor.py
+          "$VENV_PY" release_gate.py
 
       - name: Verify Linux scripts & POSIX guardrails
         if: runner.os == 'Linux'
         run: |
-          chmod +x setup.sh start.sh new-token.sh install-autostart.sh
-          bash -n setup.sh
-          bash -n start.sh
-          bash -n new-token.sh
-          bash -n install-autostart.sh
+          chmod +x *.sh
+          for s in *.sh; do
+            bash -n "$s"
+          done
           .venv/bin/python -c '
           import security
           ok1, _ = security._command_stays_in_projects("cat /etc/passwd", ["/tmp/proj"])
@@ -100,36 +69,68 @@ jobs:
           print("POSIX_CI_GUARDRAILS_OK")
           '
 
-      - name: Run Phase 0 security tests
+      - name: Verify PowerShell script AST syntax (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem -Filter *.ps1) {
+            $errs = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errs) | Out-Null
+            if ($errs -and $errs.Count -gt 0) {
+              Write-Error "PowerShell syntax error in $($f.Name)"
+              exit 1
+            }
+          }
+          Write-Output "POWERSHELL_AST_OK"
+
+      - name: Run core isolated unit & feature suites (M1-M6 + platform_os)
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
-          "$VENV_PY" tests/test_phase0_security.py
+          for suite in \
+            tests/test_release_gate.py \
+            tests/test_platform_os.py \
+            tests/test_tailscale_isolation.py \
+            tests/test_process_supervisor.py \
+            tests/test_file_writing_compat.py \
+            tests/test_linux_parity.py \
+            tests/test_doctor.py; do
+            echo "=== Running $suite ==="
+            "$VENV_PY" -u "$suite"
+          done
 
-      - name: Run Phase 8 context tests
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
-          "$VENV_PY" tests/test_phase8_context.py
-
-      # Path security: symlink / junction / ADS containment (SYM-001..SYM-012).
-      - name: Run symlink/junction containment tests
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
-          "$VENV_PY" tests/test_symlink_junction_containment.py
-
-      # DNS rebinding / egress proxy closure (DNS-001..DNS-022).
-      - name: Run DNS rebinding and egress proxy tests
+      - name: Run isolated security & context suites
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
           "$VENV_PY" -m pip install -q "pytest==9.2.0" "websockets==17.4"
-          "$VENV_PY" tests/test_dns_rebinding.py
+          for suite in \
+            tests/test_phase0_security.py \
+            tests/test_phase8_context.py \
+            tests/test_symlink_junction_containment.py \
+            tests/test_dns_rebinding.py; do
+            echo "=== Running $suite ==="
+            "$VENV_PY" -u "$suite"
+          done
 
-      # Browser SSRF regression suite (Phase 0 hardening).
-      # Now cross-platform: Chromium is launched through the local egress proxy
-      # on both Ubuntu and Windows (verified green on both).
+      - name: Run isolated legacy integration suites
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
+          for suite in \
+            tests/test_auth.py \
+            tests/test_tools.py \
+            tests/test_guardrails.py \
+            tests/test_phase3.py \
+            tests/test_phase4.py \
+            tests/test_phase5.py \
+            tests/test_phase6a.py \
+            tests/test_phase6b.py \
+            tests/test_phase7.py; do
+            echo "=== Running $suite ==="
+            "$VENV_PY" -u "$suite"
+          done
+
       - name: Run browser SSRF regression suite
         shell: bash
         run: |

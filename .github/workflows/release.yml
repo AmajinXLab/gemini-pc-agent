@@ -15,8 +15,72 @@ permissions:
   contents: write
 
 jobs:
+  gate:
+    name: Release Gate & Acceptance Checks
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve_tag.outputs.tag }}
+      prerelease: ${{ steps.resolve_tag.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        id: resolve_tag
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              TAG="${GITHUB_REF_NAME}"
+            else
+              TAG="$(git describe --tags --match 'v*' --abbrev=0)"
+            fi
+          fi
+          PRE="false"
+          if [[ "$TAG" == *-rc* || "$TAG" == *-alpha* || "$TAG" == *-beta* ]]; then
+            PRE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python 3.12 & venv
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies & verify release gate
+        shell: bash
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip -q
+          .venv/bin/python -m pip install -r requirements.txt -q
+          .venv/bin/python -c "from importlib.metadata import version; v=version('mcp'); assert v.startswith('1.'), v"
+          .venv/bin/python -m py_compile *.py tools/*.py tests/*.py
+          for s in *.sh; do bash -n "$s"; done
+          .venv/bin/python release_gate.py --tag "${{ steps.resolve_tag.outputs.tag }}"
+
+      - name: Run release gate isolated tests
+        shell: bash
+        run: |
+          for suite in \
+            tests/test_release_gate.py \
+            tests/test_platform_os.py \
+            tests/test_tailscale_isolation.py \
+            tests/test_process_supervisor.py \
+            tests/test_file_writing_compat.py \
+            tests/test_linux_parity.py \
+            tests/test_doctor.py \
+            tests/test_phase0_security.py \
+            tests/test_phase8_context.py; do
+            .venv/bin/python -u "$suite"
+          done
+
   release:
     name: Build & Attach Installer Assets
+    needs: [gate]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -62,13 +126,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          TAG="${{ inputs.tag }}"
-          if [ -z "$TAG" ]; then
-            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-              TAG="${GITHUB_REF_NAME}"
-            else
-              TAG="$(git describe --tags --match 'v*' --abbrev=0)"
-            fi
+          TAG="${{ needs.gate.outputs.tag }}"
+          PRE_FLAG=""
+          if [[ "${{ needs.gate.outputs.prerelease }}" == "true" ]]; then
+            PRE_FLAG="--prerelease"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
@@ -83,5 +144,6 @@ jobs:
               dist/install-linux.sh \
               --title "$TAG - Gemini Agent" \
               --generate-notes \
-              --notes-file dist/release-header.md
+              --notes-file dist/release-header.md \
+              $PRE_FLAG
           fi
