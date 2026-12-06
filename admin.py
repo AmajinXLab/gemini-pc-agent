@@ -1059,9 +1059,6 @@ async def api_templates_run(request: Request) -> JSONResponse:
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, "exit_code": rc, "output": out_tail})
-    except Exception as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    return JSONResponse({"ok": True, "job": meta, "rendered_command": cmd})
 
 
 async def api_totp_setup(request: Request) -> JSONResponse:
@@ -1445,9 +1442,6 @@ async def api_commands_rerun(request: Request) -> JSONResponse:
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, "exit_code": rc, "output": out_tail})
-    except Exception as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    return JSONResponse({"ok": True, "job": meta})
 
 
 async def api_export_obsidian(request: Request) -> JSONResponse:

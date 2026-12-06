@@ -542,10 +542,11 @@ def _fetch_via_proxy(
 
     Routes the Node HTTP stack through the same egress proxy as Chromium, so
     DNS validation and IP pinning apply to every outbound connection (not just
-    the browser). Returns (status, headers, body). Raises on any proxy or
-    upstream failure (fail-closed).
+    the browser). Exact-origin allowlisted loopback literals (127.0.0.1 / ::1
+    already approved by evaluate_url) connect directly without DNS lookup.
+    Returns (status, headers, body). Raises on any proxy or upstream failure
+    (fail-closed).
     """
-    _ensure_egress_proxy()  # ensures the proxy is running
     parsed = urllib.parse.urlsplit(url)
     scheme = (parsed.scheme or "http").lower()
     host = parsed.hostname
@@ -556,14 +557,30 @@ def _fetch_via_proxy(
     if parsed.query:
         path += "?" + parsed.query
 
+    host_l = host.strip("[]").lower()
+    direct_loopback = (
+        host_l in ("127.0.0.1", "::1")
+        and evaluate_url(url, purpose="navigation", require_auth=True).allowed
+    )
+
     timeout = timeout_ms / 1000.0
-    proxy_port = _egress_proxy.port
-    if proxy_port is None:
-        raise RuntimeError("egress proxy has no port")
-    sock = socket.create_connection((_EGRESS_PROXY_HOST, proxy_port), timeout=timeout)
+    if direct_loopback:
+        sock = socket.create_connection((host_l, port), timeout=timeout)
+    else:
+        _ensure_egress_proxy()  # ensures the proxy is running
+        proxy_port = _egress_proxy.port
+        if proxy_port is None:
+            raise RuntimeError("egress proxy has no port")
+        sock = socket.create_connection((_EGRESS_PROXY_HOST, proxy_port), timeout=timeout)
     sock.settimeout(timeout)
     try:
-        if scheme == "https":
+        if direct_loopback:
+            if scheme == "https":
+                ctx = ssl.create_default_context()
+                sock = ctx.wrap_socket(sock, server_hostname=host_l)
+                sock.settimeout(timeout)
+            request_target = path
+        elif scheme == "https":
             # TLS tunnel through the proxy (CONNECT). End-to-end certificate
             # validation is preserved: the proxy only tunnels raw bytes.
             sock.sendall(
@@ -591,20 +608,34 @@ def _fetch_via_proxy(
         sock.sendall(request.encode("utf-8", "replace") + (data or b""))
 
         head = _read_block(sock, timeout, _MAX_HEADER_BYTES)
-        head_text = head.decode("utf-8", "replace")
+        sep = head.find(b"\r\n\r\n")
+        raw_head = head[:sep] if sep != -1 else head
+        head_text = raw_head.decode("utf-8", "replace")
         head_lines = head_text.split("\r\n")
         status_line = head_lines[0] if head_lines else ""
         status = int(status_line.split()[1]) if len(status_line.split()) > 1 else 0
         headers: dict[str, str] = {}
-        sep = head.find(b"\r\n\r\n")
         body = head[sep + 4:] if sep != -1 else b""
         if sep != -1:
-            for line in head_text.split("\r\n")[1:]:
+            for line in head_lines[1:]:
                 if line == "":
                     break
                 if ":" in line:
                     k, v = line.split(":", 1)
-                    headers[k.strip()] = v.strip()
+                    headers[k.strip().lower()] = v.strip()
+        max_body = 2 * 1024 * 1024
+        if sep != -1 and method.upper() != "HEAD" and status not in (204, 304) and status not in _REDIRECT_STATUSES:
+            cl_raw = headers.get("content-length")
+            expected_len = int(cl_raw) if (cl_raw and cl_raw.isdigit()) else None
+            limit = min(expected_len, max_body) if expected_len is not None else max_body
+            while len(body) < limit:
+                try:
+                    chunk = sock.recv(min(65536, limit - len(body)))
+                except (OSError, TimeoutError):
+                    break
+                if not chunk:
+                    break
+                body += chunk
         return status, headers, body
     finally:
         try:
@@ -887,13 +918,14 @@ def _ensure_page(headless: bool = True):
         _close_sync()
 
     proxy_server = _ensure_egress_proxy()
+    proxy_cfg = {"server": proxy_server, "bypass": "127.0.0.1,[::1]"}
     pw = sync_playwright().start()
     try:
         browser = pw.chromium.launch(
-            channel="chrome", headless=headless, proxy={"server": proxy_server}
+            channel="chrome", headless=headless, proxy=proxy_cfg
         )
     except Exception:
-        browser = pw.chromium.launch(headless=headless, proxy={"server": proxy_server})
+        browser = pw.chromium.launch(headless=headless, proxy=proxy_cfg)
     ctx = browser.new_context(viewport={"width": 1280, "height": 800})
 
     # Install context-level guards BEFORE creating the first page. This is what
