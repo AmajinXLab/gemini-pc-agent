@@ -1,8 +1,8 @@
 # Next Actions — Gemini PC Agent
 
-1. **[Decision Gate — `G7` Merge & Release Readiness (`T-005`, `T-022`)]**
-   All engineering milestones **`M0`–`M6`** are complete and verified on branch `phase1-security-hardening` in `D:\jalal\Gemini-PC-Agent-wt-phase1` (21/21 test suites green locally). Decide next action:
-   - **Merge & Release Candidate (`v1.5.0-rc.1`):** Merge to `main` cleanly (keeping unrelated local files in `D:\jalal\Gemini-PC-Agent` untouched), bump `VERSION` + `CHANGELOG.md`, push `main` + `-rc` tag to verify `Cross-Platform CI` (`ubuntu-latest` + `windows-latest`) and `.github/workflows/release.yml` pre-release assets; OR
-   - **Direct Release (`v1.5.0`):** Merge to `main`, verify CI green, tag `v1.5.0` (`v1.5.0 - Gemini Agent`), push, and deploy updated release cleanly on Windows & Linux.
-2. **[Release Checklist Reference]** Follow [docs/RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md) and run `python release_gate.py --tag v<VERSION>` before tagging.
-3. **[Blocked Track (`T-023`)]** Keep `INC-008` paused unless user authorizes controlled restart reproduction outside an active Gemini Web session.
+1. **[Verify `v1.5.0-rc.1` CI & Prerelease Assets (`T-022`)]**
+   - Confirm `Cross-Platform CI` (`ubuntu-latest` + `windows-latest`) and `Release Assets` (`v1.5.0-rc.1 - Gemini Agent` prerelease) finish green on GitHub Actions.
+   - Verify local Windows runtime (`start.ps1 -Doctor`, `start.ps1 -Status`, `/health`) and optionally test `./start.sh --doctor` on Linux staging before promoting `v1.5.0`.
+2. **[Promote Stable `v1.5.0`]**
+   - After `-rc.1` verification succeeds, bump `VERSION` to `1.5.0`, update `CHANGELOG.md`, run `python release_gate.py --tag v1.5.0`, tag `v1.5.0`, and deploy from GitHub Releases to Windows & Linux.
+3. **[Optional Track (`T-023`)]** Isolated non-production Gemini Web trace on a separate funnel port remains opt-in per user approval.

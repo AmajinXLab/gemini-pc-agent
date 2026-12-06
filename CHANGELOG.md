@@ -1,6 +1,57 @@
 # Changelog — Gemini PC Agent
 
-## [Unreleased] — Security Hardening (M0) + Tailscale Port Isolation (M1) + Process Supervisor (M2) (branch `phase1-security-hardening`)
+## [1.5.0-rc.1] — 2026-12-06
+
+### Restart Resilience & Observability (`M-INV` / `INC-008`)
+- `server.py`: added `StatelessGetGuardMiddleware` (returns `405 Method Not Allowed`
+  with `Allow: POST` for authenticated `GET /mcp` requests in `stateless_http=True`
+  mode inside `BearerTokenMiddleware`), outermost secret-redacted
+  `MCPRequestObservabilityMiddleware` logging timestamped `[http]` request status
+  and latency without leaking raw tokens or `mcp-session-id` values, and PID-scoped
+  graceful shutdown sentinel support (`logs/.graceful-stop-<pid>` + `logs/server.pid`).
+- `start.sh` / `start.ps1`: separated non-disruptive process stop from Tailscale
+  teardown during restarts, moved Tailscale/`venv` preflight checks before process
+  stop, skipped redundant `already_configured` sleep, and drained `server.py`
+  cleanly via sentinel before force-killing survivors.
+- `watchdog.py` / `admin.py`: added active `/health` probe auto-recovery for wedged
+  MCP server processes and `POST /api/control/restart_mcp` for MCP-only restarts
+  without touching Tailscale Funnel; updated `README.md` restart troubleshooting notes.
+- Added isolated regression suite `tests/test_restart_resilience.py`.
+
+### Automated Testing, Legacy Isolation & Release Hardening (`M6`)
+- `tests/_isolated_harness.py`: shared sandbox isolating all 9 legacy suites
+  (`test_auth.py`, `test_tools.py`, `test_guardrails.py`, `test_phase3.py`–`test_phase7.py`)
+  from production config/state by default while keeping explicit `--live` / `--live-mutate`
+  opt-in.
+- `release_gate.py`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`,
+  `docs/RELEASE-CHECKLIST.md`: added automated pre-release validator (`config.example.json`
+  schema, LF shell scripts, AST hygiene, SemVer tag matching, `"$TAG - Gemini Agent"`
+  release title check, prerelease flag on `-rc`/`-alpha`/`-beta` tags) and cross-platform
+  Windows/Linux CI matrix checks.
+
+### Self-Diagnostic Mode (`M5`)
+- `doctor.py`, `start.ps1` (`-Doctor`/`-Json`), `start.sh` (`--doctor`/`--json`):
+  strictly read-only 6-category diagnostics (`System`, `Processes`, `Networking`,
+  `Security`, `GUI`, `Endpoints`) with zero disk mutations and secret redaction.
+- Added isolated regression suite `tests/test_doctor.py`.
+
+### Linux Parity & Multi-Node Identity (`M4` / `INC-005`)
+- `capabilities.py`, `config.py`, `server.py`, `admin.py`, `tools/context_tools.py`:
+  added configurable `server.name` node identity (`WindowsPCAgent` / `LinuxPCAgent`),
+  centralized capability detection across Windows/X11/Wayland/Headless, and identical
+  capability gating across `list_tools()`, `call_tool()`, and Dashboard Tools UI.
+- `install-autostart.sh`, `watchdog.py` (`--sync-runtime`), `platform_os.py`, `start.sh`,
+  `web/*`: non-destructive Linux systemd user autostart (`--enable`/`--disable`/
+  `--status`/`--linger`), OS-aware Dashboard labels, and `Unavailable` tool badges.
+- Added isolated regression suite `tests/test_linux_parity.py`.
+
+### Gemini Web File-Writing Compatibility (`M3` / `INC-004`)
+- `file_io.py`, `tools/files_ext.py`: added 62nd built-in tool `write_template_file`
+  with strict non-secret local placeholders (`GPA_LOCAL_*`, `GPA_PUBLIC_BASE_URL`,
+  validated `GPA_CUSTOM_*`), rejecting unknown placeholders and obfuscation codecs.
+- Standardized cross-platform atomic file writes (`mkstemp` + `fsync` + `os.replace`),
+  size caps (`server.max_write_bytes`), CRLF/LF preservation, and Undo snapshots across
+  file-writing tools; added `tests/test_file_writing_compat.py`.
 
 ### Process Supervisor & Non-Blocking Execution (`M2` / `INC-002`, `INC-003`, `INC-006`)
 - New `process_supervisor.py`: cross-platform async `ProcessSupervisor` with

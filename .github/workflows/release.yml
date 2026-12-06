@@ -73,6 +73,7 @@ jobs:
             tests/test_file_writing_compat.py \
             tests/test_linux_parity.py \
             tests/test_doctor.py \
+            tests/test_restart_resilience.py \
             tests/test_phase0_security.py \
             tests/test_phase8_context.py; do
             .venv/bin/python -u "$suite"

@@ -161,3 +161,6 @@
   - `py_compile` (51 files): `51/51 PASS` (`exit 0`); `release_gate.py`: `RELEASE_GATE=PASS` (`exit 0`)
   - All 13 core/hardening suites + 9 isolated legacy suites (**22/22 suites PASS**, including `tests/test_restart_resilience.py` `FAILS=0`, `pytest tests/test_browser_ssrf_runtime.py -v` `38 passed in 39.55s`, `test_phase7.py` `FAILS=0`, zero production delta).
 - **Handoff Notes:** `M0`–`M6` and `M-INV` Point 1 are complete and verified on `phase1-security-hardening`. Ready for **`G7` Merge & Release** (`v1.5.0-rc.1` or `v1.5.0`) or optional opt-in isolated funnel trace reproduction.
+
+## 2026-12-06 — Session 9: G7 Prerelease Cut (`v1.5.0-rc.1`)
+- **Focus:** Prepare `v1.5.0-rc.1` (`VERSION`, `CHANGELOG.md`, `release.yml`, AIDF docs), verify `release_gate.py --tag v1.5.0-rc.1` and `tests/test_release_gate.py`, merge into `main`, push + tag `v1.5.0-rc.1`, clean up `wt-phase1`, and restart local Windows services per user approval.
