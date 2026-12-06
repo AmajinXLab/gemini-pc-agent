@@ -15,6 +15,8 @@ fi
 MODE=""
 EXPOSE=""
 PORT=""
+HTTPS_PORT=""
+FORCE_OVERWRITE=""
 ADMIN_PORT=""
 ADMIN_ENABLED=""
 ACTION="start"
@@ -33,6 +35,10 @@ while [[ $# -gt 0 ]]; do
       PORT="${2:-}"
       shift 2
       ;;
+    --https-port)
+      HTTPS_PORT="${2:-}"
+      shift 2
+      ;;
     --admin-port)
       ADMIN_PORT="${2:-}"
       shift 2
@@ -46,7 +52,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: ./start.sh [--mode tailscale|cloudflare|none] [--expose public|private] [--port 8767] [--admin-port 8768] [--status] [--stop]"
+      echo "Usage: ./start.sh [--mode tailscale|cloudflare|none] [--expose public|private] [--port 8767] [--https-port 443|8443|10000] [--admin-port 8768] [--status] [--stop]"
       exit 0
       ;;
     *)
@@ -67,9 +73,11 @@ print(c["admin"]["port"])
 print("1" if c["admin"].get("enabled", True) else "0")
 print(c["tunnel"]["mode"])
 print(c["tunnel"]["expose"])
-' 2>/dev/null || printf "8767\n8768\n1\ntailscale\npublic\n"
+print(c["tunnel"].get("https_port", 443))
+print("1" if c["tunnel"].get("force_overwrite", False) else "0")
+' 2>/dev/null || printf "8767\n8768\n1\ntailscale\npublic\n443\n0\n"
   else
-    printf "8767\n8768\n1\ntailscale\npublic\n"
+    printf "8767\n8768\n1\ntailscale\npublic\n443\n0\n"
   fi
 }
 
@@ -79,6 +87,16 @@ ADMIN_PORT="${ADMIN_PORT:-${CFG_LINES[1]:-8768}}"
 ADMIN_ENABLED="${ADMIN_ENABLED:-${CFG_LINES[2]:-1}}"
 MODE="${MODE:-${CFG_LINES[3]:-tailscale}}"
 EXPOSE="${EXPOSE:-${CFG_LINES[4]:-public}}"
+HTTPS_PORT="${HTTPS_PORT:-${CFG_LINES[5]:-443}}"
+FORCE_OVERWRITE="${FORCE_OVERWRITE:-${CFG_LINES[6]:-0}}"
+
+case "$HTTPS_PORT" in
+  443|8443|10000) ;;
+  *)
+    echo "ERROR: Invalid tunnel.https_port '$HTTPS_PORT' (must be 443, 8443, or 10000)." >&2
+    exit 1
+    ;;
+esac
 
 stop_all() {
   # Stop matching processes scoped to this project directory
@@ -96,9 +114,8 @@ stop_all() {
     kill -KILL "${pids[@]}" 2>/dev/null || true
   fi
 
-  if command -v tailscale >/dev/null 2>&1; then
-    tailscale funnel --https=443 off >/dev/null 2>&1 || true
-    tailscale serve --https=443 off >/dev/null 2>&1 || true
+  if [[ -n "$VENV_PY" && -f "$ROOT/tailscale_manager.py" ]] && command -v tailscale >/dev/null 2>&1; then
+    "$VENV_PY" "$ROOT/tailscale_manager.py" --teardown --https-port "$HTTPS_PORT" --target-port "$PORT" >/dev/null 2>&1 || true
   fi
 }
 
@@ -204,6 +221,18 @@ fi
 mkdir -p "$ROOT/logs"
 stop_all
 
+if [[ "$MODE" == "tailscale" ]] && command -v tailscale >/dev/null 2>&1; then
+  APPLY_ARGS=(--apply --https-port "$HTTPS_PORT" --target-port "$PORT" --expose "$EXPOSE")
+  if [[ "$FORCE_OVERWRITE" == "1" ]]; then
+    APPLY_ARGS+=(--force-overwrite)
+  fi
+  if ! APPLY_OUT="$("$VENV_PY" "$ROOT/tailscale_manager.py" "${APPLY_ARGS[@]}" 2>&1)"; then
+    echo "ERROR: Tailscale pre-flight conflict or apply failed on HTTPS port $HTTPS_PORT:" >&2
+    echo "$APPLY_OUT" >&2
+    exit 1
+  fi
+fi
+
 TOKEN=""
 if [[ -f "$ROOT/secret-token.txt" ]]; then
   TOKEN="$(tr -d '\r\n' < "$ROOT/secret-token.txt")"
@@ -216,14 +245,16 @@ from pathlib import Path
 rt = {
     "mode": sys.argv[1],
     "expose": sys.argv[2],
-    "target": int(sys.argv[3]),
-    "token": sys.argv[4],
-    "port": int(sys.argv[3]),
-    "admin_enabled": sys.argv[5] == "1",
-    "admin_port": int(sys.argv[6]),
+    "https_port": int(sys.argv[3]),
+    "force_overwrite": sys.argv[4] == "1",
+    "target": int(sys.argv[5]),
+    "token": sys.argv[6],
+    "port": int(sys.argv[5]),
+    "admin_enabled": sys.argv[7] == "1",
+    "admin_port": int(sys.argv[8]),
 }
-Path(sys.argv[7]).write_text(json.dumps(rt, indent=2) + "\n", encoding="utf-8")
-' "$MODE" "$EXPOSE" "$PORT" "$TOKEN" "$ADMIN_ENABLED" "$ADMIN_PORT" "$ROOT/logs/runtime.json"
+Path(sys.argv[9]).write_text(json.dumps(rt, indent=2) + "\n", encoding="utf-8")
+' "$MODE" "$EXPOSE" "$HTTPS_PORT" "$FORCE_OVERWRITE" "$PORT" "$TOKEN" "$ADMIN_ENABLED" "$ADMIN_PORT" "$ROOT/logs/runtime.json"
 
 nohup "$VENV_PY" "$ROOT/watchdog.py" >> "$ROOT/logs/watchdog.out.log" 2>> "$ROOT/logs/watchdog.err.log" < /dev/null &
 WD_PID=$!
@@ -250,16 +281,7 @@ fi
 
 PUB_BASE=""
 if [[ "$MODE" == "tailscale" ]] && command -v tailscale >/dev/null 2>&1; then
-  PUB_BASE="$("$VENV_PY" -c '
-import json, subprocess
-try:
-    raw = subprocess.check_output(["tailscale", "status", "--json"], text=True, timeout=5)
-    dns = (json.loads(raw).get("Self") or {}).get("DNSName", "").rstrip(".")
-    if dns:
-        print(f"https://{dns}")
-except Exception:
-    pass
-' 2>/dev/null || true)"
+  PUB_BASE="$("$VENV_PY" "$ROOT/tailscale_manager.py" --public-url --https-port "$HTTPS_PORT" --target-port "$PORT" --expose "$EXPOSE" 2>/dev/null || true)"
 elif [[ "$MODE" == "cloudflare" ]]; then
   for _ in $(seq 1 25); do
     for lf in "$ROOT/logs/tunnel.log" "$ROOT/logs/tunnel.err.log"; do

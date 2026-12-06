@@ -53,6 +53,7 @@ import config as cfg
 import platform_os as pos
 import profiles as profiles_mod
 import security
+import tailscale_manager as tsm
 import watchdog
 from tools import jobs as jobs_mod
 from tools import mcp_bridge as mcp_bridge_mod
@@ -95,6 +96,8 @@ RESTART_REQUIRED_PATHS = {
     "tunnel.mode",
     "tunnel.target_port",
     "tunnel.expose",
+    "tunnel.https_port",
+    "tunnel.force_overwrite",
     "admin.enabled",
     "admin.port",
 }
@@ -318,6 +321,8 @@ def _build_status_payload(*, include_public: bool = False) -> dict[str, Any]:
         "config_summary": {
             "mode": c["tunnel"]["mode"],
             "expose": c["tunnel"]["expose"],
+            "https_port": c["tunnel"].get("https_port", 443),
+            "force_overwrite": bool(c["tunnel"].get("force_overwrite", False)),
             "server_port": mcp_port,
             "admin_port": c["admin"]["port"],
             "default_policy": c["security"]["default_policy"],
@@ -1692,13 +1697,15 @@ async def api_control_emergency(request: Request) -> JSONResponse:
     dry_run = bool(body.get("dry_run", False))
     _audit("admin_emergency_kill", f"dry_run={dry_run}")
     if dry_run:
+        c = cfg.load()
+        https_port = c.get("tunnel", {}).get("https_port", 443)
         return JSONResponse(
             {
                 "ok": True,
                 "dry_run": True,
                 "actions": [
                     "rotate secret-token.txt",
-                    "tailscale funnel --https=443 off",
+                    f"safe teardown agent-owned tailscale mapping on --https={https_port}",
                     "start.ps1 -Stop" if pos.IS_WINDOWS else "start.sh --stop",
                 ],
             }
@@ -1727,6 +1734,58 @@ async def api_control_emergency(request: Request) -> JSONResponse:
             "message": "EMERGENCY KILL triggered: MCP token rotated, tunnel disabled, server & dashboard stopping.",
         }
     )
+
+
+async def api_tunnel_status(request: Request) -> JSONResponse:
+    """Read-only inspection of Tailscale HTTPS port mappings and conflicts (INC-001)."""
+    err = _require_auth(request)
+    if err:
+        return err
+    c = cfg.load()
+    tunnel = c.get("tunnel") or {}
+    mode = str(tunnel.get("mode") or "tailscale")
+    expose = str(tunnel.get("expose") or "public")
+    target_port = int(tunnel.get("target_port", c.get("server", {}).get("port", 8767)))
+    https_port = int(tunnel.get("https_port", 443))
+    force_overwrite = bool(tunnel.get("force_overwrite", False))
+
+    if mode != "tailscale":
+        return JSONResponse(
+            {
+                "available": False,
+                "mode": mode,
+                "desired_https_port": https_port,
+                "target_port": target_port,
+                "desired_expose": expose,
+                "force_overwrite": force_overwrite,
+                "reason": f"Tunnel mode is '{mode}' (Tailscale inspection inactive).",
+            }
+        )
+
+    ts_bin = watchdog._tailscale_bin()
+    if not ts_bin:
+        return JSONResponse(
+            {
+                "available": False,
+                "mode": mode,
+                "desired_https_port": https_port,
+                "target_port": target_port,
+                "desired_expose": expose,
+                "force_overwrite": force_overwrite,
+                "reason": "Tailscale CLI executable not found.",
+            }
+        )
+
+    status = await asyncio.to_thread(
+        tsm.get_live_status,
+        ts_bin,
+        desired_https_port=https_port,
+        target_port=target_port,
+        desired_expose=expose,
+    )
+    status["mode"] = mode
+    status["force_overwrite"] = force_overwrite
+    return JSONResponse(status)
 
 
 async def api_control(request: Request) -> JSONResponse:
@@ -1838,6 +1897,7 @@ def build_app():
         Route("/api/logout", api_logout, methods=["POST"]),
         Route("/api/me", api_me, methods=["GET"]),
         Route("/api/status", api_status, methods=["GET"]),
+        Route("/api/tunnel/status", api_tunnel_status, methods=["GET"]),
         Route("/api/update/check", api_update_check, methods=["GET"]),
         Route("/api/system", api_system, methods=["GET"]),
         Route("/api/config", api_config_get, methods=["GET"]),

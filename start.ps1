@@ -23,7 +23,8 @@ param(
     [switch]$Status,
     [ValidateSet("tailscale", "cloudflare", "none")]
     [string]$Mode = "tailscale",
-    [int]$Port = 8767
+    [int]$Port = 8767,
+    [int]$HttpsPort = 443
 )
 
 $ErrorActionPreference = "Continue"
@@ -42,6 +43,7 @@ $ConfigFile = Join-Path $Root "config.json"
 $AdminEnabled = $true
 $AdminPort = 8768
 $Expose = "public"
+$ForceOverwrite = $false
 if (Test-Path $ConfigFile) {
     try {
         $cfgJson = Get-Content $ConfigFile -Raw | ConvertFrom-Json
@@ -54,6 +56,12 @@ if (Test-Path $ConfigFile) {
         if ($cfgJson.tunnel.expose -in @("public", "private")) {
             $Expose = [string]$cfgJson.tunnel.expose
         }
+        if (-not $PSBoundParameters.ContainsKey("HttpsPort") -and $cfgJson.tunnel.https_port) {
+            $HttpsPort = [int]$cfgJson.tunnel.https_port
+        }
+        if ($null -ne $cfgJson.tunnel.force_overwrite) {
+            $ForceOverwrite = [bool]$cfgJson.tunnel.force_overwrite
+        }
         if ($null -ne $cfgJson.admin.enabled) {
             $AdminEnabled = [bool]$cfgJson.admin.enabled
         }
@@ -61,6 +69,11 @@ if (Test-Path $ConfigFile) {
             $AdminPort = [int]$cfgJson.admin.port
         }
     } catch { }
+}
+
+if ($HttpsPort -notin @(443, 8443, 10000)) {
+    Write-Error "INVALID CONFIG: tunnel.https_port must be 443, 8443, or 10000 (got $HttpsPort)."
+    exit 1
 }
 
 if ($AdminEnabled -and ($AdminPort -eq $Port)) {
@@ -85,21 +98,13 @@ $CloudflaredExe = "C:\Program Files (x86)\cloudflared\cloudflared.exe"
 
 
 function Get-PublicUrl {
-    <# Returns the base HTTPS URL (no /mcp suffix) for the current mode/expose. #>
-    if ($Mode -eq "tailscale" -and (Test-Path $TailscaleExe)) {
+    <# Returns the base HTTPS URL (no /mcp suffix) ONLY for verified agent-owned Tailscale mappings. #>
+    if ($Mode -eq "tailscale" -and (Test-Path $TailscaleExe) -and $PythonExe) {
         try {
-            $subcmd = if ($Expose -eq "private") { "serve" } else { "funnel" }
-            $raw = & $TailscaleExe $subcmd status --json 2>$null
-            if ($raw) {
-                $json = (($raw -join "`n") | ConvertFrom-Json)
-                $hostKey = $json.AllowFunnel.PSObject.Properties | Select-Object -First 1
-                if (-not $hostKey -and $json.Web) {
-                    $hostKey = $json.Web.PSObject.Properties | Select-Object -First 1
-                }
-                if ($hostKey) {
-                    $hostname = $hostKey.Name -replace ':443$', ''
-                    if ($hostname) { return "https://$hostname" }
-                }
+            $resolved = (& $PythonExe (Join-Path $Root "tailscale_manager.py") --public-url --https-port $HttpsPort --target-port $Port --expose $Expose --ts-bin $TailscaleExe 2>$null | Select-Object -First 1)
+            if ($LASTEXITCODE -eq 0 -and $resolved) {
+                $trimmed = $resolved.Trim()
+                if ($trimmed) { return $trimmed }
             }
         } catch { }
     }
@@ -137,10 +142,9 @@ function Stop-Agent {
     Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
-    if ($Mode -eq "tailscale" -and (Test-Path $TailscaleExe)) {
-        & $TailscaleExe funnel --https=443 off 2>&1 | Out-Null
-        & $TailscaleExe serve --https=443 off 2>&1 | Out-Null
-        Write-Output "  tailscale funnel/serve off"
+    if ($Mode -eq "tailscale" -and (Test-Path $TailscaleExe) -and $PythonExe) {
+        $tdOut = & $PythonExe (Join-Path $Root "tailscale_manager.py") --teardown --https-port $HttpsPort --target-port $Port --ts-bin $TailscaleExe 2>&1
+        Write-Output "  tailscale safe teardown (--https=$HttpsPort): $tdOut"
     }
 
     Remove-Item $Heartbeat -Force -ErrorAction SilentlyContinue
@@ -292,17 +296,26 @@ if ($Mode -eq "tailscale") {
         & $TailscaleExe up 2>&1 | Out-Null
         Start-Sleep -Seconds 4
     }
-    # F-502: Support both public (tailscale funnel) and private (tailscale serve, tailnet-only).
-    if ($Expose -eq "private") {
-        & $TailscaleExe funnel --https=443 off 2>&1 | Out-Null
-        & $TailscaleExe serve --bg $Port 2>&1 | Out-Null
-    } else {
-        & $TailscaleExe funnel --bg $Port 2>&1 | Out-Null
+    # Ensure port ownership / conflict-free isolation before touching Tailscale Serve/Funnel
+    $tsArgs = @(
+        (Join-Path $Root "tailscale_manager.py"),
+        "--apply",
+        "--https-port", "$HttpsPort",
+        "--target-port", "$Port",
+        "--expose", "$Expose",
+        "--ts-bin", "$TailscaleExe"
+    )
+    if ($ForceOverwrite) { $tsArgs += "--force-overwrite" }
+    $tsApplyRaw = & $PythonExe @tsArgs 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Tailscale pre-flight conflict or apply failure on HTTPS port ${HttpsPort}:"
+        Write-Output ($tsApplyRaw -join "`n")
+        exit 1
     }
-    Start-Sleep -Seconds 3
+    Start-Sleep -Seconds 2
     $publicUrl = Get-PublicUrl
     if (-not $publicUrl) {
-        Write-Error "Could not determine the Tailscale ($Expose) URL."
+        Write-Error "Could not determine the verified Tailscale ($Expose, --https=$HttpsPort) URL."
         & $TailscaleExe $(if ($Expose -eq "private") { "serve" } else { "funnel" }) status 2>&1 | Write-Output
         exit 1
     }
@@ -361,13 +374,15 @@ $watchdogErr = Join-Path $Logs "watchdog.err.log"
 # mode, the port and the token.
 # `port` is the local MCP port; `target` is what the tunnel forwards to.
 @{
-    mode          = $Mode
-    expose        = $Expose
-    target        = $Port
-    port          = $Port
-    token         = $env:GEMINI_AGENT_TOKEN
-    admin_enabled = $AdminEnabled
-    admin_port    = $AdminPort
+    mode            = $Mode
+    expose          = $Expose
+    https_port      = $HttpsPort
+    force_overwrite = $ForceOverwrite
+    target          = $Port
+    port            = $Port
+    token           = $env:GEMINI_AGENT_TOKEN
+    admin_enabled   = $AdminEnabled
+    admin_port      = $AdminPort
 } | ConvertTo-Json | Set-Content -Path (Join-Path $Logs "runtime.json") -Encoding UTF8
 
 $watchdogCmd = "`"$PythonwExe`" `"$Root\watchdog.py`" >> `"$watchdogOut`" 2>> `"$watchdogErr`""

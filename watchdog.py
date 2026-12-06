@@ -32,6 +32,7 @@ from pathlib import Path
 import config as cfg
 import platform_os as pos
 import security
+import tailscale_manager as tsm
 
 BASE = Path(__file__).resolve().parent
 LOGS = BASE / "logs"
@@ -303,6 +304,8 @@ def read_runtime() -> dict:
         "target": None,
         "token": "",
         "port": DEFAULT_PORT,
+        "https_port": 443,
+        "force_overwrite": False,
         "admin_enabled": True,
         "admin_port": 8768,
     }
@@ -352,8 +355,19 @@ def spawn_admin(port: int) -> subprocess.Popen:
     )
 
 
-def spawn_tunnel(mode: str, target: str, port: int, expose: str = "public") -> subprocess.Popen | None:
+_LAST_TUNNEL_RESULT: dict | None = None
+
+
+def spawn_tunnel(
+    mode: str,
+    target: str | int,
+    port: int,
+    expose: str = "public",
+    https_port: int = 443,
+    force_overwrite: bool = False,
+) -> subprocess.Popen | None:
     """mode: 'tailscale' | 'cloudflare' | 'none'; expose: 'public' (funnel) | 'private' (serve)."""
+    global _LAST_TUNNEL_RESULT
     if mode == "none":
         return None
 
@@ -362,22 +376,33 @@ def spawn_tunnel(mode: str, target: str, port: int, expose: str = "public") -> s
         if not ts_bin:
             log("tailscale executable not found")
             return None
-        sub = "serve" if expose == "private" else "funnel"
-        cmd = [ts_bin, sub, "--bg", str(target)]
-        log(f"configuring tailscale {sub} -> {target}")
-    else:
-        cf_bin = _cloudflared_bin()
-        if not cf_bin:
-            log("cloudflared not found")
-            return None
-        cmd = [
-            cf_bin,
-            "tunnel",
-            "--no-autoupdate",
-            "--url",
-            f"http://localhost:{port}",
-        ]
-        log(f"starting cloudflared quick tunnel -> {cmd[-1]}")
+        res = tsm.safe_apply_tunnel(
+            ts_bin,
+            https_port=int(https_port),
+            target_port=int(target),
+            expose=expose,
+            force_overwrite=bool(force_overwrite),
+        )
+        _LAST_TUNNEL_RESULT = res
+        action = res.get("action")
+        if res.get("ok"):
+            log(f"tailscale {action} on --https={https_port} -> 127.0.0.1:{target} ({expose})")
+        else:
+            log(f"tailscale {action}: {res.get('error')}")
+        return None
+
+    cf_bin = _cloudflared_bin()
+    if not cf_bin:
+        log("cloudflared not found")
+        return None
+    cmd = [
+        cf_bin,
+        "tunnel",
+        "--no-autoupdate",
+        "--url",
+        f"http://localhost:{port}",
+    ]
+    log(f"starting cloudflared quick tunnel -> {cmd[-1]}")
 
     out = open(LOGS / "tunnel.log", "a", encoding="utf-8")
     err = open(LOGS / "tunnel.err.log", "a", encoding="utf-8")
@@ -390,26 +415,22 @@ def spawn_tunnel(mode: str, target: str, port: int, expose: str = "public") -> s
     )
 
 
-def tailscale_funnel_configured(expose: str = "public") -> bool:
-    """True when the tailscaled daemon still holds the funnel/serve config."""
+def tailscale_funnel_configured(
+    expose: str = "public",
+    https_port: int = 443,
+    target_port: int | None = None,
+) -> bool:
+    """True only when tailscaled holds our agent-owned mapping on `https_port`."""
     ts_bin = _tailscale_bin()
     if not ts_bin:
         return False
-    sub = "serve" if expose == "private" else "funnel"
+    target = int(target_port if target_port is not None else PORT)
     try:
-        raw = subprocess.run(
-            [ts_bin, sub, "status", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=20,
-            **pos.subprocess_popen_kwargs(detached=False, no_window=True),
-        )
-        if raw.returncode != 0:
-            return False
-        data = json.loads(raw.stdout or "{}")
-        web = data.get("Web") or {}
-        return any(
-            isinstance(v, dict) and "Handlers" in v for v in web.values()
+        return tsm.is_agent_tunnel_configured(
+            ts_bin,
+            https_port=int(https_port),
+            target_port=target,
+            expose=expose,
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
@@ -803,6 +824,12 @@ def main() -> int:
         except (TypeError, ValueError):
             target = PORT
 
+    try:
+        https_port = tsm.validate_https_port(runtime.get("https_port", 443))
+    except ValueError:
+        https_port = 443
+    force_overwrite = bool(runtime.get("force_overwrite", False))
+
     if admin_port == PORT or admin_port == target:
         log(f"refusing admin start: admin_port ({admin_port}) collides with MCP/tunnel port")
         admin_enabled = False
@@ -812,6 +839,7 @@ def main() -> int:
 
     log(
         f"watchdog starting (mode={mode}, target={target}, port={PORT}, "
+        f"https_port={https_port}, force_overwrite={force_overwrite}, "
         f"admin={'127.0.0.1:' + str(admin_port) if admin_enabled else 'off'}, "
         f"token={'yes' if token else 'no'})"
     )
@@ -819,6 +847,7 @@ def main() -> int:
         mode=mode,
         target=target,
         port=PORT,
+        https_port=https_port,
         admin_port=admin_port if admin_enabled else None,
         started_at=datetime.now().isoformat(timespec="seconds"),
     )
@@ -829,6 +858,7 @@ def main() -> int:
     last_beat = 0.0
     last_maint = 0.0
     last_sched = 0.0
+    ts_retry_after = 0.0
 
     while not _STOP_REQUESTED:
         try:
@@ -853,10 +883,22 @@ def main() -> int:
             else:
                 # --- tunnel ---
                 if mode == "tailscale":
-                    if not tailscale_funnel_configured(expose):
-                        log(f"tailscale {expose} config missing - re-applying")
-                        spawn_tunnel(mode, target, PORT, expose=expose)
-                        time.sleep(4)
+                    if tailscale_funnel_configured(expose, https_port=https_port, target_port=target):
+                        ts_retry_after = 0.0
+                    elif time.monotonic() >= ts_retry_after:
+                        log(f"tailscale {expose} mapping missing on --https={https_port} - checking safety before apply")
+                        spawn_tunnel(
+                            mode,
+                            target,
+                            PORT,
+                            expose=expose,
+                            https_port=https_port,
+                            force_overwrite=force_overwrite,
+                        )
+                        if _LAST_TUNNEL_RESULT and not _LAST_TUNNEL_RESULT.get("ok"):
+                            ts_retry_after = time.monotonic() + 60.0
+                        else:
+                            time.sleep(4)
                 elif mode == "cloudflare":
                     if tunnel is None or tunnel.poll() is not None:
                         if tunnel is not None:

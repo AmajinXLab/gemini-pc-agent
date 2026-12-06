@@ -897,6 +897,18 @@
                 <option value="private">private (Tailscale Serve)</option>
               </select>
             </label>
+            <label>HTTPS Port
+              <select name="tunnel.https_port">
+                <option value="443">443 (default)</option>
+                <option value="8443">8443</option>
+                <option value="10000">10000</option>
+              </select>
+            </label>
+            <label class="check-row"><input name="tunnel.force_overwrite" type="checkbox"> Force overwrite conflicting Tailscale port (off by default to protect other services)</label>
+            <div style="margin-top:8px">
+              <button type="button" id="refreshTsStatusBtn" class="btn ghost btn-sm">Check Tailscale Ports</button>
+              <div id="tsPortStatusBox" class="muted" style="margin-top:6px;font-size:12px">Click "Check Tailscale Ports" to inspect active Serve/Funnel mappings.</div>
+            </div>
           </fieldset>
 
           <fieldset>

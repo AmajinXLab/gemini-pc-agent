@@ -146,12 +146,13 @@ Phase 0 implementation is complete only when all 14 criteria pass 100% in isolat
 
 ---
 
-### Phase 1 — Tailscale Port Isolation
+### Phase 1 — Tailscale Port Isolation (`M1`)
 
 - **Priority:** Critical (`P0`)
 - **Addresses:** `INC-001`
-- **Dependency:** Phase 0
-- **Primary Components:** Configuration loader & defaults, Watchdog tunnel manager, Windows/Linux startup & shutdown scripts, Admin Dashboard Settings UI & API
+- **Current Status:** **IMPLEMENTED & VERIFIED ON BRANCH `phase1-security-hardening` (`43/43 PASS` isolated fixture/mock suite in `tests/test_tailscale_isolation.py`; pending merge to `main`)**
+- **Dependency:** Phase 0 (`M0`)
+- **Primary Components:** `tailscale_manager.py`, configuration loader & defaults (`config.py`, `config.example.json`), Watchdog tunnel manager (`watchdog.py`), Windows/Linux startup scripts (`start.ps1`, `start.sh`), Admin Dashboard Settings UI & API (`admin.py`, `web/index.html`, `web/app.js`)
 
 **Scope:**
 

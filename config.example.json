@@ -11,7 +11,9 @@
   "tunnel": {
     "mode": "tailscale",
     "target_port": 8767,
-    "expose": "public"
+    "expose": "public",
+    "https_port": 443,
+    "force_overwrite": false
   },
   "auth": {
     "enabled": true,

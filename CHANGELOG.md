@@ -1,6 +1,24 @@
 # Changelog — Gemini PC Agent
 
-## [Unreleased] — Phase 1 Security Hardening (branch `phase1-security-hardening`)
+## [Unreleased] — Security Hardening (M0) + Tailscale Port Isolation (M1) (branch `phase1-security-hardening`)
+
+### Tailscale Port Isolation (`M1` / `INC-001`)
+- New `tailscale_manager.py`: fixture-tested Serve/Funnel JSON status parser,
+  exact port/backend/exposure ownership verification, pre-flight conflict
+  detection across `443`/`8443`/`10000`, protected foreign private Serve
+  safeguard, non-destructive `--https=<port>` apply & ownership-scoped teardown
+  (never emits `reset`), and accurate `public-url.txt` formatting.
+- `config.py` / `config.example.json`: added validated `tunnel.https_port`
+  (default `443`; allowed `443`, `8443`, `10000`) and `tunnel.force_overwrite`
+  (default `false`).
+- `watchdog.py`, `start.ps1`, `start.sh`: integrated `tailscale_manager.py` for
+  pre-flight conflict abort, conflict retry backoff, ownership-verified teardown,
+  and accurate port-aware public URL output.
+- `admin.py`, `web/index.html`, `web/app.js`: added read-only `GET /api/tunnel/status`,
+  HTTPS port selector, explicit `force_overwrite` confirmation dialog, and live
+  Tailscale port status display in Settings.
+- Added `tests/test_tailscale_isolation.py` (`43/43 PASS`) and wired into
+  `.github/workflows/ci.yml`.
 
 ### Security fixes
 

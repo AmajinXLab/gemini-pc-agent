@@ -20,3 +20,21 @@
   - Created 6 AIDF continuity documents in `docs/` and synchronized `IMPROVEMENT_PLAN.md`, `INCIDENT_LOG.md`, `IMPLEMENTATION_INVENTORY.md`, and `SECURITY.md`.
   - Removed redundant worktrees (`wt-docs-phase0`, `wt-phase0`) and branches (`phase0-doc-baseline`, `phase0-security-hardening`).
 - **Handoff Notes:** `main` (`D:\jalal\Gemini-PC-Agent`, `v1.4.1`) remains untouched. Next active work starts cleanly at **`M1` (`T-006` — Tailscale Port Isolation, `INC-001`)** inside `D:\jalal\Gemini-PC-Agent-wt-phase1`.
+
+## 2026-12-06 — Session 2: Milestone M1 Implementation & Verification (Tailscale Port Isolation)
+- **Focus:** Implement and isolate `M1` (`INC-001`, `T-006`–`T-008`) across `tailscale_manager.py`, configuration schema, Watchdog, Windows/Linux startup scripts, and Admin Dashboard Settings UI/API.
+- **Completed & Verified:**
+  - Created `tailscale_manager.py` with `ALLOWED_HTTPS_PORTS = (443, 8443, 10000)`, fixture-tested `parse_tailscale_serve_json()`, `is_agent_owned_mapping()`, `inspect_tailscale_ports()`, `build_spawn_cmd()`, `build_teardown_cmds()`, `safe_apply_tunnel()`, `safe_teardown_tunnel()`, `format_public_url()`, and CLI flags (`--inspect`, `--apply`, `--teardown`, `--public-url`).
+  - Wired `tunnel.https_port` (`443` default, validated `443`/`8443`/`10000`) and `tunnel.force_overwrite` (`False` default) into `config.py`, `config.example.json`, `watchdog.py`, `start.ps1`, `start.sh`, `admin.py` (`GET /api/tunnel/status`, `RESTART_REQUIRED_PATHS`, `api_status`, `api_control_emergency` dry-run), `web/index.html`, and `web/app.js`.
+  - Created isolated suite `tests/test_tailscale_isolation.py` and wired it into `.github/workflows/ci.yml`.
+- **Verification Evidence (`D:\jalal\Gemini-PC-Agent\.venv\Scripts\python.exe` in `wt-phase1`):**
+  - `start.ps1` PowerShell AST parse check: `0` parse errors
+  - `py_compile` (37 files): `37/37 PASS` (`exit 0`)
+  - `tests/test_tailscale_isolation.py`: `43/43 PASS` (`exit 0`)
+  - `tests/test_phase0_security.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_symlink_junction_containment.py`: `14/14 PASS` (`exit 0`)
+  - `tests/test_dns_rebinding.py`: `27/27 PASS` (`exit 0`)
+  - `tests/test_phase8_context.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_platform_os.py`: `PASS` (`Failures: 0`, `exit 0`)
+  - *Scope note:* Linux runtime (`start.sh` + Linux Tailscale CLI) was not executed in this Windows session and awaits CI / Linux test.
+- **Handoff Notes:** `M1` is complete and verified on `phase1-security-hardening`. Ready for user decision: continue to **`M2` (Process Supervisor)** or merge/release **`M0 + M1`** (`T-005`).

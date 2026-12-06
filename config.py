@@ -58,6 +58,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "mode": "tailscale",  # tailscale | cloudflare | none
         "target_port": 8767,
         "expose": "public",  # public (Funnel) | private (Tailscale Serve)
+        "https_port": 443,  # 443 | 8443 | 10000
+        "force_overwrite": False,  # never overwrite conflicting Tailscale mappings without opt-in
     },
     "auth": {
         "enabled": True,
@@ -159,6 +161,20 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
 
     if tunnel.get("mode") not in ("tailscale", "cloudflare", "none"):
         tunnel["mode"] = "tailscale"
+    if tunnel.get("expose") not in ("public", "private"):
+        tunnel["expose"] = "public"
+
+    raw_https = tunnel.get("https_port", 443)
+    if isinstance(raw_https, bool):
+        raise ValueError("tunnel.https_port must be one of 443, 8443, 10000")
+    try:
+        https_port = int(raw_https)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"tunnel.https_port must be one of 443, 8443, 10000 (got {raw_https!r})") from exc
+    if https_port not in (443, 8443, 10000):
+        raise ValueError(f"tunnel.https_port must be one of 443, 8443, 10000 (got {https_port})")
+    tunnel["https_port"] = https_port
+    tunnel["force_overwrite"] = bool(tunnel.get("force_overwrite", False))
 
     scope = cfg.setdefault("security", {}).setdefault("access_scope", {})
     mode = scope.get("mode")

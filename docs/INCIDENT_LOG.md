@@ -12,7 +12,7 @@
 
 | ID | Incident Title | Priority | Root-Cause Confidence | Status | Roadmap Phase |
 |---|---|---|---|---|---|
-| `INC-001` | Tailscale HTTPS port conflict with OpenCode | **P0** | High (confirmed by static audit) | `OPEN` | Phase 1 |
+| `INC-001` | Tailscale HTTPS port conflict with OpenCode | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M1 (Phase 1) |
 | `INC-002` | MCP server becomes unresponsive during hanging SFTP command | **P0** | Medium–High (confirmed in static audit; event-loop profiling pending) | `OPEN` | Phase 2 |
 | `INC-003` | Gemini Web request timeout around 20 seconds | **P0** | High (empirical ~20s window + missing soft timeout) | `OPEN` | Phase 2 |
 | `INC-004` | Gemini Web blocks file-writing arguments containing local URLs | **P1** | Medium (observed gateway behavior; no local template mechanism yet) | `OPEN` | Phase 3 |
@@ -28,7 +28,7 @@
 ### INC-001 — Tailscale HTTPS Port Conflict with OpenCode
 
 - **Priority:** `P0`
-- **Status:** `OPEN`
+- **Status:** `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)`
 - **Root-Cause Confidence:** `High` (reproduced by user; confirmed via static repository audit on 2026-12-04)
 - **Symptoms:** Starting, restarting, or stopping Gemini PC Agent can overwrite or tear down Tailscale Serve/Funnel mappings on HTTPS port `443` owned by unrelated local services (such as OpenCode), or misidentify an unrelated service's Tailscale mapping as belonging to Gemini PC Agent.
 - **Impact:** Breaks co-located services sharing the host's Tailscale HTTPS endpoint and can produce inconsistent public MCP URLs when alternate HTTPS ports (`8443`, `10000`) are needed.

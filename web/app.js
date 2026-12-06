@@ -845,6 +845,45 @@
     cur[parts[parts.length - 1]] = val;
   }
 
+  async function loadTunnelStatus() {
+    const box = $("tsPortStatusBox");
+    if (!box) return;
+    box.textContent = "Inspecting Tailscale port mappings...";
+    try {
+      const r = await api("/api/tunnel/status");
+      const d = await r.json();
+      box.textContent = "";
+      if (!r.ok || !d.available) {
+        box.textContent = d.reason || d.error || "Tailscale status unavailable.";
+        return;
+      }
+      const summary = document.createElement("div");
+      summary.textContent = `HTTPS ${d.desired_https_port} (${d.desired_expose}) -> 127.0.0.1:${d.target_port}: status=${d.port_status}`;
+      box.appendChild(summary);
+      if (d.conflict) {
+        const warn = document.createElement("div");
+        warn.style.color = "var(--danger, #dc2626)";
+        warn.textContent = `Conflict: ${d.conflict_reason}`;
+        box.appendChild(warn);
+      }
+      if (d.existing_mapping) {
+        const ex = document.createElement("div");
+        ex.textContent = `Existing mapping: ${d.existing_mapping.key} -> ${d.existing_mapping.backend} (${d.existing_mapping.exposure}, owned=${d.existing_mapping.owned_by_agent})`;
+        box.appendChild(ex);
+      }
+      const avail = document.createElement("div");
+      avail.textContent = `Free HTTPS ports: ${(d.available_ports && d.available_ports.length) ? d.available_ports.join(", ") : "none"}`;
+      box.appendChild(avail);
+      if (d.public_url) {
+        const pub = document.createElement("div");
+        pub.textContent = `Verified URL: ${d.public_url}`;
+        box.appendChild(pub);
+      }
+    } catch (err) {
+      box.textContent = `Inspection error: ${err}`;
+    }
+  }
+
   async function loadConfig() {
     const r = await api("/api/config");
     const cfg = await r.json();
@@ -860,14 +899,21 @@
   async function saveConfig(ev) {
     ev.preventDefault();
     const form = $("settingsForm");
+    const prevOverwrite = Boolean(getByPath(state.config || {}, "tunnel.force_overwrite"));
     const payload = structuredClone(state.config || {});
     form.querySelectorAll("[name]").forEach((el) => {
       let val;
       if (el.type === "checkbox") val = el.checked;
-      else if (el.type === "number") val = Number(el.value);
+      else if (el.type === "number" || el.name === "tunnel.https_port") val = Number(el.value);
       else val = el.value;
       setByPath(payload, el.name, val);
     });
+    const nextOverwrite = Boolean(getByPath(payload, "tunnel.force_overwrite"));
+    if (!prevOverwrite && nextOverwrite) {
+      if (!confirm("Enable force_overwrite? This allows replacing another service's Tailscale mapping on the selected HTTPS port (foreign private Serve mappings remain protected).")) {
+        return;
+      }
+    }
     const r = await api("/api/config", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -1268,7 +1314,7 @@
     if (name === "gallery") { loadShots(); loadJobs(); loadRecentCommands(); }
     if (name === "prompts") { loadPrompts(); loadMemory(); loadAgentRules(); }
     if (name === "tasks") loadTasks();
-    if (name === "settings") loadConfig();
+    if (name === "settings") { loadConfig(); loadTunnelStatus(); }
     if (name === "audit") loadAudit();
     if (name === "logs") loadSysLog();
   }
@@ -1571,12 +1617,14 @@
   });
 
   $("settingsForm").addEventListener("submit", saveConfig);
+  if ($("refreshTsStatusBtn")) $("refreshTsStatusBtn").addEventListener("click", loadTunnelStatus);
   $("resetCfgBtn").addEventListener("click", async () => {
     if (!confirm("Reset all settings to defaults?")) return;
     const r = await api("/api/config/reset", { method: "POST" });
     const data = await r.json();
     state.config = data.config;
     await loadConfig();
+    await loadTunnelStatus();
     showToast("Settings reset to defaults.");
   });
 
