@@ -26,6 +26,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -49,6 +51,8 @@ RUNTIME = LOGS / "runtime.json"
 DEFAULT_PORT = 8767
 RESTART_DELAY = 5
 HEARTBEAT_INTERVAL = 30
+SERVER_STARTUP_GRACE_SEC = 20.0
+HEALTH_FAIL_RESTART_THRESHOLD = 6
 
 TAILSCALE_FALLBACKS = (r"C:\Program Files\Tailscale\tailscale.exe",)
 CLOUDFLARED_FALLBACKS = (r"C:\Program Files (x86)\cloudflared\cloudflared.exe",)
@@ -276,6 +280,86 @@ def port_alive(port: int) -> bool:
             return True
     except OSError:
         return False
+
+
+def http_health_alive(port: int, timeout: float = 3.0) -> bool:
+    """Return True iff local MCP /health responds HTTP 200 with status=='ok'."""
+    url = f"http://127.0.0.1:{int(port)}/health"
+    try:
+        with urllib.request.urlopen(url, timeout=float(timeout)) as resp:
+            if getattr(resp, "status", None) != 200:
+                return False
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            return isinstance(data, dict) and data.get("status") == "ok"
+    except (OSError, ValueError, urllib.error.URLError):
+        return False
+
+
+def evaluate_server_health(
+    healthy: bool,
+    *,
+    started_at: float,
+    now: float,
+    unhealthy_streak: int,
+    grace_sec: float = SERVER_STARTUP_GRACE_SEC,
+    threshold: int = HEALTH_FAIL_RESTART_THRESHOLD,
+) -> tuple[int, bool, str]:
+    """Track consecutive unhealthy probes and decide when to restart a wedged server."""
+    if healthy:
+        return 0, False, "ok"
+    if (now - started_at) < grace_sec:
+        return 0, False, "startup_grace"
+    new_streak = int(unhealthy_streak) + 1
+    if new_streak >= int(threshold):
+        return new_streak, True, "wedged_threshold_reached"
+    return new_streak, False, "unhealthy_probe"
+
+
+def graceful_stop_process(pid: int, *, logs_dir: Path = LOGS, wait_sec: float = 2.5) -> None:
+    """Ask a managed process to shut down gracefully, falling back to force kill if stuck."""
+    target_pid = int(pid)
+    target_dir = Path(logs_dir)
+    pids = [target_pid]
+    pid_file = target_dir / "server.pid"
+    if pid_file.is_file():
+        try:
+            real_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            if real_pid > 0 and real_pid not in pids:
+                pids.append(real_pid)
+        except (OSError, ValueError):
+            pass
+
+    alive_pids = [p for p in pids if p > 0 and pos.pid_exists(p)]
+    if not alive_pids:
+        return
+
+    sentinels: list[Path] = []
+    if pos.IS_WINDOWS:
+        for p in alive_pids:
+            sentinel = target_dir / f".graceful-stop-{p}"
+            try:
+                sentinel.parent.mkdir(parents=True, exist_ok=True)
+                sentinel.write_text("", encoding="utf-8")
+                sentinels.append(sentinel)
+            except OSError:
+                pass
+    else:
+        for p in alive_pids:
+            pos.terminate_pid(p, force=False)
+
+    deadline = time.monotonic() + max(0.2, float(wait_sec))
+    while any(pos.pid_exists(p) for p in alive_pids) and time.monotonic() < deadline:
+        time.sleep(0.15)
+
+    for p in alive_pids:
+        if pos.pid_exists(p):
+            pos.terminate_pid(p, force=True)
+
+    for sentinel in sentinels:
+        try:
+            sentinel.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def read_state() -> dict:
@@ -781,6 +865,8 @@ def main() -> int:
     server: subprocess.Popen | None = None
     admin: subprocess.Popen | None = None
     tunnel: subprocess.Popen | None = None
+    server_started_at = 0.0
+    server_unhealthy_streak = 0
     last_beat = 0.0
     last_maint = 0.0
     last_sched = 0.0
@@ -793,6 +879,8 @@ def main() -> int:
                 if server is not None:
                     log(f"MCP server exited (code {server.returncode}) - restarting")
                 server = spawn_server(PORT)
+                server_started_at = time.monotonic()
+                server_unhealthy_streak = 0
                 write_state(server_pid=server.pid)
                 time.sleep(2)
 
@@ -804,7 +892,28 @@ def main() -> int:
                 write_state(admin_pid=admin.pid)
                 time.sleep(1)
 
-            if not port_alive(PORT):
+            tcp_open = port_alive(PORT)
+            healthy = tcp_open and http_health_alive(PORT)
+            server_unhealthy_streak, should_restart_wedged, _reason = evaluate_server_health(
+                healthy,
+                started_at=server_started_at,
+                now=time.monotonic(),
+                unhealthy_streak=server_unhealthy_streak,
+            )
+            if should_restart_wedged and server is not None:
+                log(
+                    f"MCP server PID {server.pid} failed {server_unhealthy_streak} "
+                    "consecutive /health checks - restarting wedged server"
+                )
+                graceful_stop_process(server.pid)
+                server = spawn_server(PORT)
+                server_started_at = time.monotonic()
+                server_unhealthy_streak = 0
+                write_state(server_pid=server.pid)
+                time.sleep(2)
+                tcp_open = port_alive(PORT)
+
+            if not tcp_open:
                 log("port not accepting connections yet - waiting")
             else:
                 # --- tunnel ---

@@ -120,8 +120,8 @@ case "$HTTPS_PORT" in
     ;;
 esac
 
-stop_all() {
-  # Stop matching processes scoped to this project directory
+stop_processes() {
+  # Stop matching processes scoped to this project directory without touching Tailscale
   local pids=()
   while IFS= read -r line; do
     [[ -n "$line" ]] && pids+=("$line")
@@ -132,9 +132,32 @@ stop_all() {
 
   if [[ ${#pids[@]} -gt 0 ]]; then
     kill -TERM "${pids[@]}" 2>/dev/null || true
-    sleep 1.5
-    kill -KILL "${pids[@]}" 2>/dev/null || true
+    local i alive
+    for _ in $(seq 1 20); do
+      alive=0
+      for p in "${pids[@]}"; do
+        if kill -0 "$p" 2>/dev/null; then
+          alive=1
+          break
+        fi
+      done
+      [[ "$alive" -eq 0 ]] && break
+      sleep 0.2
+    done
+    local survivors=()
+    for p in "${pids[@]}"; do
+      if kill -0 "$p" 2>/dev/null; then
+        survivors+=("$p")
+      fi
+    done
+    if [[ ${#survivors[@]} -gt 0 ]]; then
+      kill -KILL "${survivors[@]}" 2>/dev/null || true
+    fi
   fi
+}
+
+stop_all() {
+  stop_processes
 
   if [[ -n "$VENV_PY" && -f "$ROOT/tailscale_manager.py" ]] && command -v tailscale >/dev/null 2>&1; then
     "$VENV_PY" "$ROOT/tailscale_manager.py" --teardown --https-port "$HTTPS_PORT" --target-port "$PORT" >/dev/null 2>&1 || true
@@ -264,9 +287,6 @@ if [[ "$MCP_MAJOR" != "1" ]]; then
   exit 1
 fi
 
-mkdir -p "$ROOT/logs"
-stop_all
-
 if [[ "$MODE" == "tailscale" ]] && command -v tailscale >/dev/null 2>&1; then
   APPLY_ARGS=(--apply --https-port "$HTTPS_PORT" --target-port "$PORT" --expose "$EXPOSE")
   if [[ "$FORCE_OVERWRITE" == "1" ]]; then
@@ -278,6 +298,9 @@ if [[ "$MODE" == "tailscale" ]] && command -v tailscale >/dev/null 2>&1; then
     exit 1
   fi
 fi
+
+mkdir -p "$ROOT/logs"
+stop_processes
 
 TOKEN=""
 if [[ -f "$ROOT/secret-token.txt" ]]; then

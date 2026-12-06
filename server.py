@@ -21,6 +21,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -1331,6 +1332,137 @@ class BearerTokenMiddleware:
         await self.app(scope, receive, send)
 
 
+class StatelessGetGuardMiddleware:
+    """Reject standalone GET /mcp SSE streams with HTTP 405 when stateless_http=True."""
+
+    def __init__(self, app, *, enabled: bool = True):
+        self.app = app
+        self.enabled = enabled
+
+    async def __call__(self, scope, receive, send):
+        if self.enabled and scope.get("type") == "http":
+            method = str(scope.get("method", "")).upper()
+            path = str(scope.get("path", "")).rstrip("/") or "/"
+            if method == "GET" and path == "/mcp":
+                response = JSONResponse(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": "server-error",
+                        "error": {
+                            "code": -32600,
+                            "message": "Method Not Allowed: Standalone GET SSE stream is disabled in stateless_http mode.",
+                        },
+                    },
+                    status_code=405,
+                    headers={"Allow": "POST"},
+                )
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+class MCPRequestObservabilityMiddleware:
+    """Outermost timestamped, secret-redacted HTTP observability logger."""
+
+    def __init__(self, app, token: str = "", log_fn=None):
+        self.app = app
+        self.token = str(token or "").strip()
+        self._log_fn = log_fn or (lambda line: print(line, file=sys.stderr, flush=True))
+
+    def _redact_path(self, path: str) -> str:
+        raw = str(path or "/") or "/"
+        if self.token:
+            parts = raw.strip("/").split("/")
+            if parts and hmac.compare_digest(parts[0], self.token):
+                rest = "/".join(parts[1:])
+                return "/<redacted>" + (f"/{rest}" if rest else "")
+        return raw
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        started = time.monotonic()
+        method = str(scope.get("method", "")).upper()
+        redacted_path = self._redact_path(str(scope.get("path", "/")))
+        headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in scope.get("headers", [])}
+        sid_flag = "present" if headers.get("mcp-session-id") else "none"
+        proto = headers.get("mcp-protocol-version", "-") or "-"
+        status_holder = {"code": 500}
+
+        async def send_wrapper(message):
+            if message.get("type") == "http.response.start":
+                status_holder["code"] = int(message.get("status", 500))
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        finally:
+            status_code = status_holder["code"]
+            if not (method == "GET" and redacted_path.rstrip("/") == "/health" and status_code < 400):
+                ms = int(round((time.monotonic() - started) * 1000))
+                stamp = datetime.now().isoformat(timespec="seconds")
+                line = f"[{stamp}] [http] {method} {redacted_path} -> {status_code} ({ms}ms, sid={sid_flag}, proto={proto})"
+                self._log_fn(security.sanitize_output(line))
+
+
+def graceful_stop_sentinel_path(pid: int | None = None, logs_dir: Path | None = None) -> Path:
+    """Return the PID-scoped graceful shutdown sentinel file path."""
+    target_pid = int(pid if pid is not None else os.getpid())
+    target_dir = Path(logs_dir) if logs_dir is not None else LOGS_DIR
+    return target_dir / f".graceful-stop-{target_pid}"
+
+
+def run_with_graceful_sentinel(
+    uvicorn_server: uvicorn.Server,
+    *,
+    logs_dir: Path | None = None,
+    poll_interval: float = 0.2,
+    pid: int | None = None,
+    log_fn=None,
+) -> None:
+    """Run Uvicorn server while polling a PID-scoped sentinel file for graceful shutdown."""
+    target_pid = int(pid if pid is not None else os.getpid())
+    target_dir = Path(logs_dir) if logs_dir is not None else LOGS_DIR
+    sentinel = graceful_stop_sentinel_path(pid=target_pid, logs_dir=target_dir)
+    pid_file = target_dir / "server.pid"
+    emit = log_fn or (lambda line: print(line, file=sys.stderr, flush=True))
+    stop_watcher = threading.Event()
+
+    try:
+        sentinel.unlink(missing_ok=True)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        pid_file.write_text(str(target_pid), encoding="utf-8")
+    except OSError:
+        pass
+
+    def _watch_sentinel() -> None:
+        while not stop_watcher.wait(timeout=max(0.05, float(poll_interval))):
+            if sentinel.exists():
+                try:
+                    sentinel.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                stamp = datetime.now().isoformat(timespec="seconds")
+                emit(f"[{stamp}] [lifecycle] graceful shutdown requested via sentinel (pid={target_pid})")
+                uvicorn_server.should_exit = True
+                return
+
+    watcher = threading.Thread(target=_watch_sentinel, name=f"graceful-stop-{target_pid}", daemon=True)
+    watcher.start()
+    try:
+        uvicorn_server.run()
+    finally:
+        stop_watcher.set()
+        watcher.join(timeout=1.0)
+        for p in (sentinel, pid_file):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def build_app() -> Starlette:
     http_app = mcp.streamable_http_app()
     sse_app = mcp.sse_app()
@@ -1376,8 +1508,11 @@ def build_app() -> Starlette:
 
     routes = [*http_app.routes, *sse_app.routes, Route("/health", health, methods=["GET"])]
     app = Starlette(routes=routes, lifespan=http_app.router.lifespan_context)
+    if STATELESS_HTTP:
+        app = StatelessGetGuardMiddleware(app, enabled=True)
     if MCP_TOKEN:
         app = BearerTokenMiddleware(app, MCP_TOKEN)
+    app = MCPRequestObservabilityMiddleware(app, token=MCP_TOKEN)
     return app
 
 
@@ -1388,7 +1523,7 @@ if __name__ == "__main__":
     print(f"  sse             : http://{HOST}:{PORT}/sse", flush=True)
     print(f"  health          : http://{HOST}:{PORT}/health", flush=True)
     print(f"  auth            : {'bearer token' if MCP_TOKEN else 'NONE (open endpoint)'}", flush=True)
-    uvicorn.run(
+    uv_cfg = uvicorn.Config(
         app,
         host=HOST,
         port=PORT,
@@ -1397,3 +1532,5 @@ if __name__ == "__main__":
         timeout_keep_alive=KEEP_ALIVE_TIMEOUT,
         timeout_graceful_shutdown=10,
     )
+    uv_srv = uvicorn.Server(uv_cfg)
+    run_with_graceful_sentinel(uv_srv, logs_dir=LOGS_DIR)

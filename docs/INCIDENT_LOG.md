@@ -19,7 +19,7 @@
 | `INC-005` | Linux/Windows feature, identity, capability, and installer differences | **P1** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M4 (Phase 4) |
 | `INC-006` | Scheduler executes commands outside the normal MCP tool policy pipeline | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M0 / M2 (Phase 0 / Phase 2) |
 | `INC-007` | Security defaults and policy/configuration protections require least-privilege hardening | **P0** | High | `VERIFIED FIXED (ON BRANCH phase1-security-hardening — pending merge to main)` | M0 (Phase 0) |
-| `INC-008` | Gemini Web / `WindowsPCAgent` connection interruption after Dashboard restart (2026-12-04) | **P0** | Low–Medium (**Hypothesis only** — root cause not proven) | `OPEN / UNDER INVESTIGATION` | Investigation / Operational Reliability |
+| `INC-008` | Gemini Web / `WindowsPCAgent` connection interruption after Dashboard restart (2026-12-04) | **P0** | Medium (**H1/H2 evidence-ranked**; upstream Gemini Web connector backoff not locally observable) | `MITIGATED LOCALLY (ON BRANCH phase1-security-hardening — upstream connector behavior documented)` | M-INV / Operational Reliability |
 
 ---
 
@@ -149,13 +149,22 @@
 ### INC-008 — Gemini Web / `WindowsPCAgent` Connection Interruption After Dashboard Restart (2026-12-04)
 
 - **Priority:** `P0`
-- **Status:** `OPEN / UNDER INVESTIGATION`
-- **Root-Cause Confidence:** `Low–Medium` (**Hypothesis only — NOT confirmed as final root cause**)
-- **Symptoms:** Following a Dashboard-triggered restart of Gemini PC Agent on `2026-12-04`, subsequent Gemini Web MCP tool calls timed out (`DEADLINE_EXCEEDED`, ~20s) and `WindowsPCAgent` tools momentarily disappeared from the active Gemini Web session, even though local MCP and Tailscale Funnel were healthy and external MCP client diagnostics succeeded. Connectivity later recovered.
-- **Impact:** Disrupts active Gemini Web workflows after administrative restarts despite local services coming back online quickly, reinforcing the operational `NO MCP RESTART` rule during active sessions.
-- **Audit Summary:** Observed session telemetry on `2026-12-04` showed normal tool execution prior to a Dashboard-initiated restart, successful local service startup seconds later, subsequent Gemini Web tool timeouts with no incoming Gemini Web requests logged prior to external MCP client diagnostics succeeding (`initialize`, `tools/list`, `tools/call`), followed by eventual recovery. Existing user documentation (`README.md`) describes `stateless_http` as enabling seamless restart recovery; that discrepancy remains flagged for investigation.
-- **Hypothesis (Unproven):** Possible stale connector session or connection-pool state between the Gemini Web MCP connector and the remote tunnel endpoint following an abrupt server restart. **This remains an unverified hypothesis and must not be treated as a proven root cause.**
-- **Affected Components:** Admin Dashboard control actions, Windows startup/restart scripts, Watchdog, MCP server HTTP lifecycle, Tailscale Funnel, Gemini Web MCP connector.
-- **Required Acceptance Criteria:**
-  - Controlled restart reproduction in a dedicated non-production instance with request/transport tracing to establish verified root cause and reliable recovery behavior (`BLOCKED — USER APPROVAL REQUIRED` on live instance).
-- **Verification Limitations:** Cannot be reproduced against the live `WindowsPCAgent` instance without violating `NO MCP RESTART`. Detailed session log excerpts are retained privately in internal documentation.
+- **Status:** `MITIGATED LOCALLY (ON BRANCH phase1-security-hardening — upstream Gemini Web connector behavior documented; live reproduction remains opt-in)`
+- **Root-Cause Confidence:** `Medium` (local triggers and protocol behavior empirically verified on 2026-12-06; upstream Gemini Web connector backoff remains server-side to Google)
+- **Symptoms:** Following a Dashboard-triggered restart of Gemini PC Agent on `2026-12-04T13:03:12`, subsequent Gemini Web MCP tool calls timed out (`DEADLINE_EXCEEDED`, ~20s) and `WindowsPCAgent` tools momentarily disappeared from the active Gemini Web session despite rapid local startup (`13:03:19`–`13:03:21`) and immediate success from external MCP clients, recovering automatically at `13:19:46`.
+- **Impact:** Disrupts active Gemini Web workflows after full administrative restarts, reinforcing the operational `NO MCP RESTART` guideline during active sessions.
+- **Read-Only Investigation Findings (2026-12-06):**
+  1. **Timeline Correlation (`actions.log`, `watchdog.log`, `server.err.log`):** Restart ran at `13:03:12` with ~8–9s local downtime (`13:03:12`–`13:03:20`); external MCP clients immediately succeeded (`ListTools`/`ListResources`/`ListPrompts`/`CallTool`), while zero Gemini Web actions were logged for ~16.5 minutes until recovery at `13:19:46`.
+  2. **Confirmed Local Triggers:**
+     - `start.ps1` forced immediate `Stop-Process -Force` (0 graceful `"Shutting down"` messages across 49 restarts in `server.err.log`, causing abrupt TCP `RST` / `WinError 10054`) and re-ran `tailscale funnel` while port `8767` was down.
+     - Linux `start.sh` ran `stop_all` (invoking `tailscale_manager.py --teardown`) on every restart instead of reserving teardown for `--stop`.
+     - `mcp==1.30.0` `stateless_http=True` ASGI probing disproved stale-session `404` rejection (`H3` falsified: `POST /mcp` returns `200 OK` even with a stale `mcp-session-id`), while revealing that `GET /mcp` hangs open indefinitely instead of returning `405 Method Not Allowed`.
+     - `server.py` had `access_log=False` and zero timestamps on HTTP errors, preventing post-hoc attribution of upstream retries.
+  3. **Ranked Hypotheses:** `H1 (Primary, Medium–High)` = upstream Gemini Web connector circuit-breaker/backoff triggered by abrupt TCP `RST` + ~8–9s 502/funnel disruption; `H2 (Trigger, Medium)` = hung `GET /mcp` SSE/keep-alive teardown across `tailscaled`; `H3 (Falsified)` = local `404` session-ID rejection.
+  4. **Local Mitigations Implemented on `phase1-security-hardening`:**
+     - Added `StatelessGetGuardMiddleware` (`405 Allow: POST` on `GET /mcp` when `stateless_http=True`), outermost secret-redacted `MCPRequestObservabilityMiddleware`, and PID-scoped graceful sentinel shutdown (`graceful_stop_sentinel_path` / `run_with_graceful_sentinel`) in `server.py`.
+     - Split `start.sh` into `stop_processes` (restart) vs `stop_all` (`--stop` only), running `--apply` preflight first.
+     - Added `Stop-ProcessesGracefully` and preflight-first ordering (`already_configured` skips redundant sleep) in `start.ps1`.
+     - Added active `/health` probe + consecutive failure auto-recovery for wedged MCP server processes in `watchdog.py`, plus `POST /api/control/restart_mcp` in `admin.py`.
+     - Updated `README.md` restart-recovery guidance to match observed upstream behavior.
+- **Verification Limitations:** Live non-production Gemini Web connector trace reproduction remains opt-in (`USER APPROVAL REQUIRED`); local protocol, observability, graceful shutdown, health-probe, and startup script invariants are verified in isolated `tests/test_restart_resilience.py`.

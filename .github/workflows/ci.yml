@@ -94,7 +94,8 @@ jobs:
             tests/test_process_supervisor.py \
             tests/test_file_writing_compat.py \
             tests/test_linux_parity.py \
-            tests/test_doctor.py; do
+            tests/test_doctor.py \
+            tests/test_restart_resilience.py; do
             echo "=== Running $suite ==="
             "$VENV_PY" -u "$suite"
           done

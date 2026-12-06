@@ -31,6 +31,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -1813,13 +1814,61 @@ async def api_tunnel_status(request: Request) -> JSONResponse:
     return JSONResponse(status)
 
 
+def _resolve_live_server_pid() -> int | None:
+    """Return the active MCP server PID from server.pid, watchdog-state.json, or state.json."""
+    pid_file = LOGS_DIR / "server.pid"
+    if pid_file.is_file():
+        try:
+            val = int(pid_file.read_text(encoding="utf-8").strip())
+            if val > 0 and pos.pid_exists(val):
+                return val
+        except (OSError, ValueError):
+            pass
+    for state_name in ("watchdog-state.json", "state.json"):
+        sp = LOGS_DIR / state_name
+        if not sp.is_file():
+            continue
+        try:
+            data = json.loads(sp.read_text(encoding="utf-8-sig"))
+            val = int(data.get("server_pid") or 0)
+            if val > 0 and pos.pid_exists(val):
+                return val
+        except (OSError, ValueError, TypeError):
+            pass
+    return None
+
+
 async def api_control(request: Request) -> JSONResponse:
     err = _require_auth(request, mutating=True)
     if err:
         return err
     action = request.path_params.get("action", "").lower()
-    if action not in ("start", "stop", "restart"):
+    if action not in ("start", "stop", "restart", "restart_mcp"):
         return JSONResponse({"error": "invalid_action"}, status_code=400)
+
+    if action == "restart_mcp":
+        srv_pid = _resolve_live_server_pid()
+        if not srv_pid:
+            return JSONResponse(
+                {"error": "server_not_running", "message": "No running MCP server PID found."},
+                status_code=409,
+            )
+        _audit("admin_control", f"action=restart_mcp pid={srv_pid}")
+        threading.Thread(
+            target=watchdog.graceful_stop_process,
+            args=(srv_pid,),
+            kwargs={"logs_dir": LOGS_DIR},
+            name=f"restart-mcp-{srv_pid}",
+            daemon=True,
+        ).start()
+        return JSONResponse(
+            {
+                "ok": True,
+                "action": "restart_mcp",
+                "server_pid": srv_pid,
+                "message": "Triggered graceful MCP-only restart (watchdog will respawn server without touching tunnel).",
+            }
+        )
 
     _audit("admin_control", f"action={action}")
     popen_kw = pos.subprocess_popen_kwargs(detached=True, no_window=True)

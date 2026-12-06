@@ -134,29 +134,95 @@ function Get-PublicUrl {
 }
 
 
-function Stop-Agent {
-    Write-Output "Stopping Gemini PC Agent..."
+function Stop-ProcessesGracefully {
+    <# Stop agent processes, giving server.py a brief graceful sentinel drain window before force kill. #>
+    param([switch]$IncludeTunnel, [switch]$VerboseOutput)
+
+    $watchdogPids = New-Object 'System.Collections.Generic.HashSet[int]'
+    $serverPids = New-Object 'System.Collections.Generic.HashSet[int]'
+    $adminPids = New-Object 'System.Collections.Generic.HashSet[int]'
+    $tunnelPids = New-Object 'System.Collections.Generic.HashSet[int]'
+
     if (Test-Path $StateFile) {
-        $state = Get-Content $StateFile -Raw | ConvertFrom-Json
-        foreach ($procId in @($state.watchdog_pid, $state.server_pid, $state.admin_pid, $state.tunnel_pid)) {
-            if ($procId) {
-                Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
-                Write-Output "  killed PID $procId"
-            }
-        }
+        try {
+            $state = Get-Content $StateFile -Raw | ConvertFrom-Json
+            if ($state.watchdog_pid) { [void]$watchdogPids.Add([int]$state.watchdog_pid) }
+            if ($state.server_pid) { [void]$serverPids.Add([int]$state.server_pid) }
+            if ($state.admin_pid) { [void]$adminPids.Add([int]$state.admin_pid) }
+            if ($IncludeTunnel -and $state.tunnel_pid) { [void]$tunnelPids.Add([int]$state.tunnel_pid) }
+        } catch { }
         Remove-Item $StateFile -Force -ErrorAction SilentlyContinue
     }
 
-    # leftovers by port / command line (survive a lost state file)
-    foreach ($p in @($Port, $AdminPort)) {
-        Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue |
-            ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
-    }
+    Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+        ForEach-Object { if ($_.OwningProcess) { [void]$serverPids.Add([int]$_.OwningProcess) } }
+    Get-NetTCPConnection -LocalPort $AdminPort -State Listen -ErrorAction SilentlyContinue |
+        ForEach-Object { if ($_.OwningProcess) { [void]$adminPids.Add([int]$_.OwningProcess) } }
+
     Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -like '*Gemini-PC-Agent*server.py*' -or $_.CommandLine -like '*Gemini-PC-Agent*watchdog.py*' -or $_.CommandLine -like '*Gemini-PC-Agent*admin.py*' } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        ForEach-Object {
+            $cl = $_.CommandLine
+            if ($cl -like '*Gemini-PC-Agent*watchdog.py*') { [void]$watchdogPids.Add([int]$_.ProcessId) }
+            elseif ($cl -like '*Gemini-PC-Agent*server.py*') { [void]$serverPids.Add([int]$_.ProcessId) }
+            elseif ($cl -like '*Gemini-PC-Agent*admin.py*') { [void]$adminPids.Add([int]$_.ProcessId) }
+        }
+
+    if ($IncludeTunnel) {
+        Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue |
+            ForEach-Object { if ($_.ProcessId) { [void]$tunnelPids.Add([int]$_.ProcessId) } }
+    }
+
+    # Stop watchdog first so it cannot respawn server.py while it is draining gracefully.
+    foreach ($wpid in $watchdogPids) {
+        if ($wpid -gt 0 -and (Get-Process -Id $wpid -ErrorAction SilentlyContinue)) {
+            Stop-Process -Id $wpid -Force -ErrorAction SilentlyContinue
+            if ($VerboseOutput) { Write-Output "  stopped watchdog PID $wpid" }
+        }
+    }
+
+    # Trigger PID-scoped graceful drain on server.py so active keep-alive / SSE responses finish cleanly.
+    $gracefulWaitPids = New-Object 'System.Collections.Generic.HashSet[int]'
+    foreach ($spid in $serverPids) {
+        if ($spid -gt 0 -and (Get-Process -Id $spid -ErrorAction SilentlyContinue)) {
+            [void]$gracefulWaitPids.Add($spid)
+            $sentinelPath = Join-Path $Logs ".graceful-stop-$spid"
+            try {
+                [System.IO.File]::WriteAllText($sentinelPath, "", (New-Object System.Text.UTF8Encoding $false))
+            } catch { }
+        }
+    }
+
+    if ($gracefulWaitPids.Count -gt 0) {
+        for ($i = 0; $i -lt 25; $i++) {
+            $anyAlive = $false
+            foreach ($spid in $gracefulWaitPids) {
+                if (Get-Process -Id $spid -ErrorAction SilentlyContinue) {
+                    $anyAlive = $true
+                    break
+                }
+            }
+            if (-not $anyAlive) { break }
+            Start-Sleep -Milliseconds 150
+        }
+    }
+
+    foreach ($pidSet in @($serverPids, $adminPids, $tunnelPids)) {
+        foreach ($procId in $pidSet) {
+            if ($procId -gt 0 -and (Get-Process -Id $procId -ErrorAction SilentlyContinue)) {
+                Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+                if ($VerboseOutput) { Write-Output "  stopped PID $procId" }
+            }
+        }
+    }
+
+    Get-ChildItem -Path $Logs -Filter ".graceful-stop-*" -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+
+function Stop-Agent {
+    Write-Output "Stopping Gemini PC Agent..."
+    Stop-ProcessesGracefully -IncludeTunnel -VerboseOutput
 
     if ($Mode -eq "tailscale" -and (Test-Path $TailscaleExe) -and $PythonExe) {
         $tdOut = & $PythonExe (Join-Path $Root "tailscale_manager.py") --teardown --https-port $HttpsPort --target-port $Port --ts-bin $TailscaleExe 2>&1
@@ -267,23 +333,6 @@ if ($Status) {
 #  START mode
 # -----------------------------------------------------------------------------
 
-# stop any previous instance first
-if (Test-Path $StateFile) {
-    $old = Get-Content $StateFile -Raw | ConvertFrom-Json
-    foreach ($procId in @($old.watchdog_pid, $old.server_pid, $old.admin_pid, $old.tunnel_pid)) {
-        if ($procId) { Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue }
-    }
-    Remove-Item $StateFile -Force -ErrorAction SilentlyContinue
-}
-foreach ($p in @($Port, $AdminPort)) {
-    Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue |
-        ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
-}
-Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -like '*Gemini-PC-Agent*server.py*' -or $_.CommandLine -like '*Gemini-PC-Agent*watchdog.py*' -or $_.CommandLine -like '*Gemini-PC-Agent*admin.py*' } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Start-Sleep -Seconds 1
-
 # Ensure admin-token.txt exists when admin dashboard is enabled
 if ($AdminEnabled -and (-not (Test-Path $AdminTokenFile))) {
     & (Join-Path $Root "new-token.ps1") -Admin | Out-Null
@@ -297,7 +346,7 @@ if (Test-Path $TokenFile) {
     if ($tok) { $env:GEMINI_AGENT_TOKEN = $tok }
 }
 
-# --- tunnel mode -------------------------------------------------------------
+# --- tunnel preflight (BEFORE stopping any running agent) --------------------
 $publicUrl = $null
 
 if ($Mode -eq "tailscale") {
@@ -323,13 +372,26 @@ if ($Mode -eq "tailscale") {
     )
     if ($ForceOverwrite) { $tsArgs += "--force-overwrite" }
     $tsApplyRaw = & $PythonExe @tsArgs 2>&1
+    $tsApplyText = ($tsApplyRaw -join "`n")
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Tailscale pre-flight conflict or apply failure on HTTPS port ${HttpsPort}:"
-        Write-Output ($tsApplyRaw -join "`n")
+        Write-Output $tsApplyText
         exit 1
     }
-    Start-Sleep -Seconds 2
-    $publicUrl = Get-PublicUrl
+    $alreadyConfigured = $false
+    try {
+        $tsApplyObj = $tsApplyText | ConvertFrom-Json
+        if ($tsApplyObj.action -eq "already_configured") { $alreadyConfigured = $true }
+        if ($tsApplyObj.public_url) { $publicUrl = [string]$tsApplyObj.public_url }
+    } catch {
+        if ($tsApplyText -match '"action"\s*:\s*"already_configured"') { $alreadyConfigured = $true }
+    }
+    if (-not $alreadyConfigured) {
+        Start-Sleep -Seconds 2
+    }
+    if (-not $publicUrl) {
+        $publicUrl = Get-PublicUrl
+    }
     if (-not $publicUrl) {
         Write-Error "Could not determine the verified Tailscale ($Expose, --https=$HttpsPort) URL."
         & $TailscaleExe $(if ($Expose -eq "private") { "serve" } else { "funnel" }) status 2>&1 | Write-Output
@@ -369,6 +431,9 @@ if (Test-Path $VenvPython) {
     Write-Warning "  python -m venv .venv"
     Write-Warning "  .\.venv\Scripts\python.exe -m pip install -r requirements.txt"
 }
+
+# Stop previous instance ONLY after preflight & Tailscale checks succeed.
+Stop-ProcessesGracefully -IncludeTunnel:($Mode -ne "tailscale")
 
 # --- watchdog ----------------------------------------------------------------
 # Spawned via WMI so it is NOT tied to this script's job object and survives

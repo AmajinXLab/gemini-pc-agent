@@ -142,3 +142,22 @@
   - Isolated legacy suites (9/9 PASS, zero production delta): `test_auth` (`Failures: 0`), `test_tools` (`11/11`), `test_guardrails` (`Failures=0`), `test_phase3` (`Failures=0`), `test_phase4` (`Failures=0`), `test_phase5` (`Failures=0`), `test_phase6a` (`Failures=0`), `test_phase6b` (`Failures=0`), `test_phase7` (`FAILS=0`)
   - *Scope note:* Linux CI execution (`ubuntu-latest` matrix + `release.yml`) awaits GitHub Actions run after merge/push (`G7`).
 - **Handoff Notes:** All planned engineering milestones `M0`–`M6` are DONE and verified on `phase1-security-hardening`. Ready for user **`G7` Merge & Release Decision** (`v1.5.0-rc.1` or `v1.5.0`). `M-INV` (`INC-008`) remains `BLOCKED — USER APPROVAL REQUIRED`.
+
+## 2026-12-06 — Session 8: M-INV (INC-008) Investigation & Local Restart-Resilience Hardening
+- **Focus:** Execute read-only investigation of `INC-008` (`2026-12-04T13:03:12` Dashboard restart interruption) and implement local Point 1 hardening (`T-023`) on `phase1-security-hardening` without touching live services (`NO MCP RESTART`).
+- **Investigation Findings:**
+  - Read-only correlation (`actions.log`, `watchdog.log`, `server.err.log`) confirmed ~8–9s hard-kill restart downtime (`Stop-Process -Force`, 0 graceful shutdown messages across 49 restarts), immediate external MCP success, and ~16.5m absence of Gemini Web calls (`H1` upstream connector backoff triggered by abrupt TCP `RST` / `WinError 10054` + funnel/port disruption).
+  - In-memory `mcp==1.30.0` `stateless_http=True` ASGI probing falsified `H3` (`POST /mcp` with stale `mcp-session-id` returns `200 OK`), while exposing that `GET /mcp` hung open indefinitely instead of returning `405`.
+  - Linux `start.sh` unconditionally ran `--teardown` via `stop_all` during normal restarts, and read-only live observation on `2026-12-06` detected `v1.4.1` PID `6400` wedged (`LISTENING` but `SYN_SENT` on `/health`) while `watchdog.py` only checked `server.poll() is not None`.
+- **Completed & Verified:**
+  - `server.py`: Added `StatelessGetGuardMiddleware` (`405 Allow: POST` on `GET /mcp` inside `BearerTokenMiddleware`), outermost redacted `MCPRequestObservabilityMiddleware`, and PID-scoped sentinel graceful shutdown (`graceful_stop_sentinel_path` / `run_with_graceful_sentinel` writing `logs/server.pid` to cover Windows `.venv` launcher shims).
+  - `start.sh`: Split `stop_processes()` (graceful `TERM` poll before `KILL`, zero teardown) from `stop_all()` (`--stop` only) and moved `--apply` before `stop_processes()` with pure LF preserved.
+  - `start.ps1`: Added `Stop-ProcessesGracefully` (stopping watchdog first, triggering sentinel drain on `server.py`, then cleaning survivors) and ran Tailscale/`mcp` preflight checks before stopping running processes (skipping redundant 2s sleep on `already_configured`).
+  - `watchdog.py`: Added `http_health_alive()`, `evaluate_server_health()`, and `graceful_stop_process()` with startup grace (`20s`) and threshold (`6` consecutive failed `/health` probes) auto-recovery for wedged servers.
+  - `admin.py`: Added `POST /api/control/restart_mcp` (`_resolve_live_server_pid` + async `watchdog.graceful_stop_process`) and documented the restart/backoff nuance in `README.md`, `docs/INCIDENT_LOG.md`, and `docs/TASKS.md`.
+  - Created isolated suite `tests/test_restart_resilience.py` (`FAILS=0`) and wired into `.github/workflows/ci.yml`.
+- **Verification Evidence (`D:\jalal\Gemini-PC-Agent\.venv\Scripts\python.exe` in `wt-phase1`):**
+  - PowerShell AST check (all 6 `*.ps1`): `0` parse errors; all 5 `*.sh` pure LF
+  - `py_compile` (51 files): `51/51 PASS` (`exit 0`); `release_gate.py`: `RELEASE_GATE=PASS` (`exit 0`)
+  - All 13 core/hardening suites + 9 isolated legacy suites (**22/22 suites PASS**, including `tests/test_restart_resilience.py` `FAILS=0`, `pytest tests/test_browser_ssrf_runtime.py -v` `38 passed in 39.55s`, `test_phase7.py` `FAILS=0`, zero production delta).
+- **Handoff Notes:** `M0`–`M6` and `M-INV` Point 1 are complete and verified on `phase1-security-hardening`. Ready for **`G7` Merge & Release** (`v1.5.0-rc.1` or `v1.5.0`) or optional opt-in isolated funnel trace reproduction.

@@ -3,20 +3,20 @@
 - **Last Updated:** 2026-12-06
 - **Active Worktree & Branch:** `D:\jalal\Gemini-PC-Agent-wt-phase1` on `phase1-security-hardening`
 - **Production / Release Baseline:** `D:\jalal\Gemini-PC-Agent` on `main` (`048b0bb`, `VERSION`: `1.4.1`, tag `v1.4.1`) — **untouched**
-- **Active Milestone:** **`M6` — Automated Testing, Legacy Isolation & Release Hardening Completed & Verified on Branch** → All milestones `M0`–`M6` DONE on branch `phase1-security-hardening`; Ready for **`T-005` / `T-022` (`G7` Merge & Release Decision)**
-- **Gates Passed:** `G0`, `G1`, `G3`, `G4`, **`G6` for `M0`, `M1`, `M2`, `M3`, `M4`, `M5`, and `M6`** (Windows `.venv` isolated verification)
+- **Active Milestone:** **`M6` + `M-INV` Point 1 (Restart Resilience & Observability) Completed & Verified on Branch** → All milestones `M0`–`M6` and `T-023` (`INC-008` local mitigation) DONE on `phase1-security-hardening`; Ready for **`T-005` / `T-022` (`G7` Merge & Release Decision)**
+- **Gates Passed:** `G0`, `G1`, `G3`, `G4`, **`G6` for `M0`–`M6` + `M-INV` Point 1** (Windows `.venv` isolated verification)
 - **Revision Queue Summary:** `0 Queued`, `0 Planned`, `0 Done` (see `docs/REVISIONS.md`)
-- **Latest Verification Status (Windows `.venv`, executed 2026-12-06 in `wt-phase1` after final `M6` edits):**
+- **Latest Verification Status (Windows `.venv`, executed 2026-12-06 in `wt-phase1` after final `M-INV` edits):**
   - PowerShell AST syntax check across all 6 `*.ps1` scripts: **0 parse errors** (`ALL_PS1_AST_0_ERRORS`)
-  - `release_gate.py`: **PASS** (`config_example_schema`, `shell_scripts_lf` 5/5 LF, `python_ast_hygiene` 50/50 files, `release_workflow_policy`, `version_and_tag` `1.4.1`)
-  - `py_compile` (50 files: root + `tools/*.py` + `tests/*.py`): **50/50 PASS** (`exit 0`)
-  - Core & Hardening isolated suites (12/12 PASS, `exit 0`):
-    - `tests/test_release_gate.py` (`FAILS=0`), `tests/test_doctor.py` (`FAILS=0`), `tests/test_linux_parity.py` (`FAILS=0`), `tests/test_platform_os.py` (`Failures: 0`), `tests/test_file_writing_compat.py` (`FAILS=0`), `tests/test_tailscale_isolation.py` (`43/43`), `tests/test_process_supervisor.py` (`23/23`), `tests/test_phase0_security.py` (`FAILS=0`), `tests/test_phase8_context.py` (`FAILS=0`), `tests/test_symlink_junction_containment.py` (`14/14`), `tests/test_dns_rebinding.py` (`27/27`), `pytest tests/test_browser_ssrf_runtime.py -v` (`38 passed`)
+  - `release_gate.py`: **PASS** (`config_example_schema`, `shell_scripts_lf` 5/5 LF, `python_ast_hygiene` 51/51 files, `release_workflow_policy`, `version_and_tag` `1.4.1`)
+  - `py_compile` (51 files: root + `tools/*.py` + `tests/*.py`): **51/51 PASS** (`exit 0`)
+  - Core & Hardening isolated suites (13/13 PASS, `exit 0`):
+    - `tests/test_restart_resilience.py` (`FAILS=0`), `tests/test_release_gate.py` (`FAILS=0`), `tests/test_doctor.py` (`FAILS=0`), `tests/test_linux_parity.py` (`FAILS=0`), `tests/test_platform_os.py` (`Failures: 0`), `tests/test_file_writing_compat.py` (`FAILS=0`), `tests/test_tailscale_isolation.py` (`43/43`), `tests/test_process_supervisor.py` (`23/23`), `tests/test_phase0_security.py` (`FAILS=0`), `tests/test_phase8_context.py` (`FAILS=0`), `tests/test_symlink_junction_containment.py` (`14/14`), `tests/test_dns_rebinding.py` (`27/27`), `pytest tests/test_browser_ssrf_runtime.py -v` (`38 passed in 39.55s`)
   - Newly isolated legacy integration suites (9/9 PASS, `exit 0`, zero production delta):
     - `tests/test_auth.py` (`Failures: 0`), `tests/test_tools.py` (`11/11, Failures: 0`), `tests/test_guardrails.py` (`Failures=0`), `tests/test_phase3.py` (`Failures=0`), `tests/test_phase4.py` (`Failures=0`), `tests/test_phase5.py` (`Failures=0`), `tests/test_phase6a.py` (`Failures=0`), `tests/test_phase6b.py` (`Failures=0`), `tests/test_phase7.py` (`FAILS=0`)
   - *Scope note:* Linux runtime CI execution (`ubuntu-latest` `bash -n *.sh`, POSIX tests, `release.yml` workflow execution) awaits GitHub Actions trigger after merge/push (`G7`).
 - **Active Blockers:**
-  - `INC-008` (Dashboard restart connectivity interruption): `BLOCKED — USER APPROVAL REQUIRED` (cannot be reproduced against live MCP/Tailscale without interrupting active sessions).
+  - `INC-008` live Gemini Web trace reproduction (non-production isolated funnel port): optional, `USER APPROVAL REQUIRED` (`NO MCP RESTART`).
   - Merge / Release (`T-005`, `T-022`): intentionally **deferred** under `ADR-002` (Option B) awaiting explicit user approval to merge `phase1-security-hardening` into `main`, bump `VERSION`, push, and tag.
 - **Pending User Decisions:**
   - Approve **`G7` Merge & Release** (e.g., `v1.5.0-rc.1` prerelease or direct `v1.5.0` release on `main`) — or review/test anything on `phase1-security-hardening` first.

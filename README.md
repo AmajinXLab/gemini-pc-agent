@@ -193,7 +193,7 @@ chmod +x setup.sh start.sh new-token.sh
 ## Troubleshooting: Frequent Disconnects
 
 If Gemini Web occasionally drops the MCP connection even in Tailscale mode:
-1. **Update to `v1.2.1+`**: Enables **`stateless_http: true`** and **`keep_alive_timeout: 120`** by default so brief Tailscale DERP network blips or server restarts recover automatically without dropping your Gemini session.
+1. **Use `stateless_http: true` & `keep_alive_timeout: 120` (default since `v1.2.1+`)**: Avoids server-side session-expiry `404` errors (`mcp-session-id` mismatch) and helps survive brief Tailscale DERP network blips. **Note on restarts (`INC-008`):** restarting the agent during an active Gemini Web session can still trigger temporary upstream connector backoff (~20s timeouts or hidden tools until Gemini Web re-polls); avoid full restarts mid-session, or use the Dashboard MCP-only graceful restart (`POST /api/control/restart_mcp`) instead of full teardown/re-apply cycles.
 2. **Prevent PC Sleep / Wi-Fi Power Saving**: On laptops, disable automatic Sleep while plugged in and disable Wi-Fi adapter power-saving mode (or invoke `prevent_sleep(enabled=True)` during long tasks).
 3. **Check Conflicting VPNs**: Other active VPN clients (e.g., Cloudflare WARP, corporate VPNs) can interrupt Tailscale routing; pause them when using Tailscale Funnel.
 
