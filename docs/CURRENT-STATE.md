@@ -3,12 +3,14 @@
 - **Last Updated:** 2026-12-06
 - **Active Worktree & Branch:** `D:\jalal\Gemini-PC-Agent-wt-phase1` on `phase1-security-hardening`
 - **Production / Release Baseline:** `D:\jalal\Gemini-PC-Agent` on `main` (`048b0bb`, `VERSION`: `1.4.1`, tag `v1.4.1`) — **untouched**
-- **Active Milestone:** **`M4` — Linux Parity & Multi-Node Support (`INC-005`) Completed & Verified on Branch** → Next: **`M5` — Self-Diagnostic Mode (`--doctor` / `-Doctor`)** or **`T-005`/`G7` Merge & Release**
-- **Gates Passed:** `G0`, `G1`, `G3`, `G4`, **`G6` for `M0`, `M1`, `M2`, `M3`, and `M4`** (Windows `.venv` isolated verification)
+- **Active Milestone:** **`M5` — Self-Diagnostic Mode (`--doctor` / `-Doctor`) Completed & Verified on Branch** → Next: **`M6` — Automated Testing, Legacy Isolation & Release Hardening (`T-020`–`T-022`)**
+- **Gates Passed:** `G0`, `G1`, `G3`, `G4`, **`G6` for `M0`, `M1`, `M2`, `M3`, `M4`, and `M5`** (Windows `.venv` isolated verification)
 - **Revision Queue Summary:** `0 Queued`, `0 Planned`, `0 Done` (see `docs/REVISIONS.md`)
-- **Latest Verification Status (Windows `.venv`, executed 2026-12-06 in `wt-phase1` after final `M4` edits):**
-  - `py_compile` (45 files: core + `capabilities.py` + `file_io.py` + `process_supervisor.py` + `tailscale_manager.py` + `tools/*.py` + `tests/*.py`): **45/45 PASS** (`exit 0`)
-  - `tests/test_linux_parity.py`: **PASS** (`FAILS=0`, `exit 0`, covers L1–L6: dynamic node identity, Windows/X11/Wayland/Headless capabilities, `list_tools()` & `call_tool()` filtering parity, systemd unit quoting + `--sync-runtime`, non-destructive enable/disable mocks, `install-autostart.sh` & `start.sh` LF check, `/api/status`, `/api/tools`, `/health`, UI copy parity, zero prod delta)
+- **Latest Verification Status (Windows `.venv`, executed 2026-12-06 in `wt-phase1` after final `M5` edits):**
+  - `start.ps1` PowerShell AST parse: **0 parse errors**; `start.sh` verified pure LF (no `\r`)
+  - `py_compile` (47 files: core + `doctor.py` + `capabilities.py` + `file_io.py` + `process_supervisor.py` + `tailscale_manager.py` + `tools/*.py` + `tests/*.py`): **47/47 PASS** (`exit 0`)
+  - `tests/test_doctor.py`: **PASS** (`FAILS=0`, `exit 0`, covers D1–D5: 6-category healthy check, zero disk delta on corrupt config/missing logs, secret scrubbing, conflict/stale/unauth/headless/wrong-mcp failure flags, CLI `--json` smoke test)
+  - `tests/test_linux_parity.py`: **PASS** (`FAILS=0`, `exit 0`)
   - `tests/test_platform_os.py`: **PASS** (`Failures: 0`, `exit 0`)
   - `tests/test_file_writing_compat.py`: **PASS** (`FAILS=0`, `exit 0`)
   - `tests/test_phase0_security.py`: **PASS** (`FAILS=0`, `exit 0`)
@@ -18,9 +20,9 @@
   - `tests/test_tailscale_isolation.py`: **43/43 PASS** (`exit 0`)
   - `tests/test_process_supervisor.py`: **23/23 PASS** (`exit 0`)
   - `pytest tests/test_browser_ssrf_runtime.py -v`: **38 passed** (`exit 0`)
-  - *Scope note:* Live Linux runtime execution (`install-autostart.sh` against real `systemd --user`, `bash -n`, `start.sh --status`) has not been executed in this Windows session and awaits CI (`ubuntu-latest`) or Linux deployment test.
+  - *Scope note:* Linux runtime execution (`./start.sh --doctor` live on Linux, POSIX permission checks against live `chmod 600` files) has not been executed in this Windows session and awaits `ubuntu-latest` CI or Linux deployment test.
 - **Active Blockers:**
   - `INC-008` (Dashboard restart connectivity interruption): `BLOCKED — USER APPROVAL REQUIRED` (cannot be reproduced against live MCP/Tailscale without interrupting active sessions).
-  - Merge / Release of `phase1-security-hardening` to `main`: intentionally **deferred** under `ADR-002` (Option B) pending user decision to continue `M5` or cut release.
+  - Merge / Release of `phase1-security-hardening` to `main`: intentionally **deferred** under `ADR-002` (Option B) pending user decision to continue `M6` or cut release.
 - **Pending User Decisions:**
-  - Choose next action: proceed with **`M5` (Self-Diagnostic Mode `--doctor` / `-Doctor`, `T-018`–`T-019`)** on branch, OR run release gate (`G7` / `T-005`) to merge `M0`–`M4` into `main` first.
+  - Choose next action: proceed with **`M6` (Legacy Test Isolation, CI Matrix Expansion & Release Hardening, `T-020`–`T-022`)** on branch, OR run release gate (`G7` / `T-005`) to merge `M0`–`M5` into `main` first.

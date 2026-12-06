@@ -260,12 +260,13 @@ Phase 0 implementation is complete only when all 14 criteria pass 100% in isolat
 
 ---
 
-### Phase 5 — Self-Diagnostic Mode (Doctor)
+### Phase 5 — Self-Diagnostic Mode (Doctor / `M5`)
 
 - **Priority:** Medium (`P2`)
 - **Addresses:** Operational observability for `INC-001`..`INC-008`
-- **Dependency:** Phase 1–4
-- **Primary Components:** Read-only diagnostics module (new), Windows/Linux startup scripts, Watchdog, Admin Dashboard
+- **Current Status:** **IMPLEMENTED & VERIFIED ON BRANCH `phase1-security-hardening` (`tests/test_doctor.py` `FAILS=0`, isolated; pending merge to `main`)**
+- **Dependency:** Phase 1–4 (`M1`–`M4`)
+- **Primary Components:** `doctor.py` (new), `start.ps1` (`-Doctor`, `-Json`), `start.sh` (`--doctor`, `--json`), `tests/test_doctor.py` (new)
 
 **Scope:**
 

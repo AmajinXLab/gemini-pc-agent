@@ -104,3 +104,26 @@
   - `pytest tests/test_browser_ssrf_runtime.py -v`: `38 passed in 39.72s` (`exit 0`)
   - *Scope note:* Live Linux execution (`bash -n install-autostart.sh`, live `systemd --user`) awaits `ubuntu-latest` CI or Linux host run.
 - **Handoff Notes:** `M4` is complete and verified on `phase1-security-hardening`. Ready for user decision: proceed to **`M5` (Self-Diagnostic Mode `--doctor` / `-Doctor`)** or merge/release **`M0`–`M4`** (`T-005`).
+
+## 2026-12-06 — Session 6: Milestone M5 Implementation & Verification (Self-Diagnostic Mode)
+- **Focus:** Implement and verify `M5` (`T-018`–`T-019`) adding strictly read-only 6-category diagnostics via `doctor.py`, `start.ps1 -Doctor`, and `start.sh --doctor`.
+- **Completed & Verified:**
+  - Created `doctor.py` checking `System`, `Processes`, `Networking`, `Security`, `GUI`, and `Endpoints` with `--json` and `--base-dir` CLI options, direct read-only config/jobs/heartbeat parsing (bypassing `cfg.load()` and `process_supervisor.get_supervisor()` to avoid disk writes/threads), read-only `security.check_path_access` verification with `audit_log` suppressed, and in-memory secret scrubbing across all report strings.
+  - Wired `-Doctor` / `-Json` into `start.ps1` and `--doctor` / `--json` into `start.sh` before any log directory creation, process shutdown, or Tailscale call.
+  - Created isolated suite `tests/test_doctor.py` (`FAILS=0`, D1–D5) verifying 0 disk delta (even on corrupt `config.json` and missing `logs/`), secret non-disclosure, failure/warning detection, script AST/LF integrity, and CLI `--json` execution, and added `doctor.py` + `tests/test_doctor.py` to `.github/workflows/ci.yml`.
+- **Verification Evidence (`D:\jalal\Gemini-PC-Agent\.venv\Scripts\python.exe` in `wt-phase1`):**
+  - `start.ps1` AST parse: `0` errors; `start.sh` LF check: zero `\r` bytes
+  - `py_compile` (47 files): `47/47 PASS` (`exit 0`)
+  - `tests/test_doctor.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_linux_parity.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_platform_os.py`: `PASS` (`Failures: 0`, `exit 0`)
+  - `tests/test_file_writing_compat.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_phase0_security.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_symlink_junction_containment.py`: `14/14 PASS` (`exit 0`)
+  - `tests/test_dns_rebinding.py`: `27/27 PASS` (`exit 0`)
+  - `tests/test_phase8_context.py`: `PASS` (`FAILS=0`, `exit 0`)
+  - `tests/test_tailscale_isolation.py`: `43/43 PASS` (`exit 0`)
+  - `tests/test_process_supervisor.py`: `23/23 PASS` (`exit 0`)
+  - `pytest tests/test_browser_ssrf_runtime.py -v`: `38 passed in 37.93s` (`exit 0`)
+  - *Scope note:* Live Linux `./start.sh --doctor` and live POSIX `chmod 600` checks await `ubuntu-latest` CI or Linux host run.
+- **Handoff Notes:** `M5` is complete and verified on `phase1-security-hardening`. Ready for user decision: proceed to **`M6` (Automated Testing, Legacy Isolation & Release Hardening)** or merge/release **`M0`–`M5`** (`T-005`).

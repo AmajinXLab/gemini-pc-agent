@@ -20,6 +20,7 @@ FORCE_OVERWRITE=""
 ADMIN_PORT=""
 ADMIN_ENABLED=""
 ACTION="start"
+DOCTOR_JSON=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -47,12 +48,20 @@ while [[ $# -gt 0 ]]; do
       ACTION="status"
       shift
       ;;
+    --doctor)
+      ACTION="doctor"
+      shift
+      ;;
+    --json)
+      DOCTOR_JSON=1
+      shift
+      ;;
     --stop)
       ACTION="stop"
       shift
       ;;
     -h|--help)
-      echo "Usage: ./start.sh [--mode tailscale|cloudflare|none] [--expose public|private] [--port 8767] [--https-port 443|8443|10000] [--admin-port 8768] [--status] [--stop]"
+      echo "Usage: ./start.sh [--mode tailscale|cloudflare|none] [--expose public|private] [--port 8767] [--https-port 443|8443|10000] [--admin-port 8768] [--status] [--doctor [--json]] [--stop]"
       exit 0
       ;;
     *)
@@ -61,6 +70,19 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$ACTION" == "doctor" ]]; then
+  if [[ -z "$VENV_PY" ]]; then
+    echo "ERROR: Python interpreter not found (.venv/bin/python or python3)." >&2
+    exit 1
+  fi
+  DOC_ARGS=("$ROOT/doctor.py" "--base-dir" "$ROOT")
+  if [[ "$DOCTOR_JSON" -eq 1 ]]; then
+    DOC_ARGS+=("--json")
+  fi
+  "$VENV_PY" "${DOC_ARGS[@]}"
+  exit $?
+fi
 
 # Load defaults from config.json when flags omitted
 read_cfg_defaults() {

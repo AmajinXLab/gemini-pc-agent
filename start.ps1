@@ -1,10 +1,11 @@
 # =============================================================================
-#  Gemini PC Agent - start / stop / status
+#  Gemini PC Agent - start / stop / status / doctor
 #
 #  Usage:
 #     powershell -ExecutionPolicy Bypass -File start.ps1
 #     powershell -ExecutionPolicy Bypass -File start.ps1 -Stop
 #     powershell -ExecutionPolicy Bypass -File start.ps1 -Status
+#     powershell -ExecutionPolicy Bypass -File start.ps1 -Doctor [-Json]
 #     powershell -ExecutionPolicy Bypass -File start.ps1 -Mode tailscale
 #     powershell -ExecutionPolicy Bypass -File start.ps1 -Mode cloudflare
 #     powershell -ExecutionPolicy Bypass -File start.ps1 -Port 8790
@@ -21,6 +22,8 @@
 param(
     [switch]$Stop,
     [switch]$Status,
+    [switch]$Doctor,
+    [switch]$Json,
     [ValidateSet("tailscale", "cloudflare", "none")]
     [string]$Mode = "tailscale",
     [int]$Port = 8767,
@@ -29,6 +32,25 @@ param(
 
 $ErrorActionPreference = "Continue"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+$PythonExe = Join-Path $Root ".venv\Scripts\python.exe"
+if (-not (Test-Path $PythonExe)) {
+    # Fall back to the system Python when the venv has not been created yet.
+    $PythonExe = (Get-Command python -ErrorAction SilentlyContinue).Source
+    if (-not $PythonExe) { $PythonExe = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe" }
+}
+
+if ($Doctor) {
+    if (-not $PythonExe -or -not (Test-Path $PythonExe)) {
+        Write-Error "Python interpreter not found (.venv\Scripts\python.exe or system python)."
+        exit 1
+    }
+    $docArgs = @((Join-Path $Root "doctor.py"), "--base-dir", $Root)
+    if ($Json) { $docArgs += "--json" }
+    & $PythonExe @docArgs
+    exit $LASTEXITCODE
+}
+
 $Logs = Join-Path $Root "logs"
 New-Item -ItemType Directory -Force -Path $Logs | Out-Null
 
@@ -81,12 +103,6 @@ if ($AdminEnabled -and ($AdminPort -eq $Port)) {
     exit 1
 }
 
-$PythonExe = Join-Path $Root ".venv\Scripts\python.exe"
-if (-not (Test-Path $PythonExe)) {
-    # Fall back to the system Python when the venv has not been created yet.
-    $PythonExe = (Get-Command python -ErrorAction SilentlyContinue).Source
-    if (-not $PythonExe) { $PythonExe = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe" }
-}
 # pythonw.exe has NO console attached. The watchdog must not share a console
 # with the cmd.exe wrapper, otherwise a console control event (CTRL_C sent
 # when the wrapper is torn down) kills the watchdog and leaves the agent
