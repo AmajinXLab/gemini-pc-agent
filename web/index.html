@@ -274,6 +274,14 @@
         </div>
       </div>
 
+      <div id="migrationBanner" class="banner hidden" role="alert">
+        <span id="migrationBannerText">Config v1 -&gt; v2 migration is pending. Tools are fail-closed until you choose Accept v2 Migration or Keep v1 Config.</span>
+        <div class="controls">
+          <button type="button" id="btnMigrationAccept" class="btn primary">Accept v2 Migration</button>
+          <button type="button" id="btnMigrationDecline" class="btn ghost">Keep v1 Config</button>
+        </div>
+      </div>
+
       <!-- TAB 1: DASHBOARD (FigCraft 310 / 658 / 1490) -->
       <section id="tab-dashboard" class="tab-panel active">
         <div class="highlights-bar">

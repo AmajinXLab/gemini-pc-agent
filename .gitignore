@@ -37,3 +37,7 @@ admin-totp.txt
 
 # Runtime integrity key (generated at runtime)
 logs/task-integrity.key
+logs/server.pid
+logs/.graceful-stop-*
+config.json.backup_v1_*
+config.json.corrupt.*

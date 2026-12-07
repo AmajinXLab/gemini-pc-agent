@@ -117,10 +117,13 @@ function Get-PublicUrl {
     <# Returns the base HTTPS URL (no /mcp suffix) ONLY for verified agent-owned Tailscale mappings. #>
     if ($Mode -eq "tailscale" -and (Test-Path $TailscaleExe) -and $PythonExe) {
         try {
-            $resolved = (& $PythonExe (Join-Path $Root "tailscale_manager.py") --public-url --https-port $HttpsPort --target-port $Port --expose $Expose --ts-bin $TailscaleExe 2>$null | Select-Object -First 1)
-            if ($LASTEXITCODE -eq 0 -and $resolved) {
-                $trimmed = $resolved.Trim()
-                if ($trimmed) { return $trimmed }
+            $lines = & $PythonExe (Join-Path $Root "tailscale_manager.py") --public-url --https-port $HttpsPort --target-port $Port --expose $Expose --ts-bin $TailscaleExe 2>$null
+            if ($LASTEXITCODE -eq 0 -and $lines) {
+                $resolved = ($lines | Select-Object -First 1)
+                if ($resolved) {
+                    $trimmed = ([string]$resolved).Trim()
+                    if ($trimmed) { return $trimmed }
+                }
             }
         } catch { }
     }

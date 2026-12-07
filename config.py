@@ -239,7 +239,12 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
     return cfg
 
 
-def _migrate_v1_to_v2(raw: dict[str, Any], source_path: Path | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+def _migrate_v1_to_v2(
+    raw: dict[str, Any],
+    source_path: Path | None = None,
+    *,
+    create_backup: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """
     Phase 0: Migrate v1 config to v2 with conservative defaults.
 
@@ -260,16 +265,17 @@ def _migrate_v1_to_v2(raw: dict[str, Any], source_path: Path | None = None) -> t
         "warnings": [],
     }
 
-    # Create pre-migration backup
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    src = source_path or CONFIG_FILE
-    backup_path = src.with_name(f"config.json.backup_v1_{timestamp}")
-    try:
-        if src.exists():
-            shutil.copy2(src, backup_path)
-            report["backup_path"] = str(backup_path)
-    except OSError:
-        report["warnings"].append("Failed to create pre-migration backup")
+    # Create pre-migration backup only when performing/saving an actual migration
+    if create_backup:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        src = source_path or CONFIG_FILE
+        backup_path = src.with_name(f"config.json.backup_v1_{timestamp}")
+        try:
+            if src.exists():
+                shutil.copy2(src, backup_path)
+                report["backup_path"] = str(backup_path)
+        except OSError:
+            report["warnings"].append("Failed to create pre-migration backup")
 
     # Start with user's config as base
     merged = copy.deepcopy(raw)
@@ -465,7 +471,7 @@ def load(path: Path = CONFIG_FILE, *, force: bool = False) -> dict[str, Any]:
                 merged["security"]["access_scope"]["allowed_projects"] = []
                 merged["security"]["access_scope"]["allowed_apps"] = []
                 merged["_migration_pending"] = True
-                _, migration_report = _migrate_v1_to_v2(raw.get("_migration_original_v1", raw))
+                _, migration_report = _migrate_v1_to_v2(raw.get("_migration_original_v1", raw), create_backup=False)
                 _last_migration_report = migration_report
                 _cached_mtime = mtime
                 _cached_data = merged

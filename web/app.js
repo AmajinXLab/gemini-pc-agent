@@ -1881,10 +1881,55 @@
     });
   }
 
+  async function checkMigrationStatus() {
+    try {
+      const r = await api("/api/config/migration/status");
+      if (!r.ok) return;
+      const d = await r.json();
+      const banner = $("migrationBanner");
+      if (!banner) return;
+      if (d.migration_pending) {
+        banner.classList.remove("hidden");
+      } else {
+        banner.classList.add("hidden");
+      }
+    } catch {}
+  }
+
+  async function submitMigrationDecision(action) {
+    try {
+      const r = await api("/api/config/migration/consent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d.ok) {
+        const banner = $("migrationBanner");
+        if (banner) banner.classList.add("hidden");
+        showToast(d.message || "Config updated.", "ok");
+        if (typeof refreshStatus === "function") refreshStatus().catch(() => {});
+        if (typeof loadTools === "function") loadTools().catch(() => {});
+      } else {
+        showToast(d.error || "Migration action failed.", "err");
+      }
+    } catch {
+      showToast("Migration action failed.", "err");
+    }
+  }
+
+  if ($("btnMigrationAccept")) {
+    $("btnMigrationAccept").addEventListener("click", () => submitMigrationDecision("accept"));
+  }
+  if ($("btnMigrationDecline")) {
+    $("btnMigrationDecline").addEventListener("click", () => submitMigrationDecision("decline"));
+  }
+
   async function bootAuthenticated() {
     showApp();
     startSSE();
     checkForUpdates(false).catch(() => {});
+    checkMigrationStatus().catch(() => {});
     const r = await api("/api/logs/audit?limit=15");
     const data = await r.json();
     $("liveLogBox").innerHTML = "";
