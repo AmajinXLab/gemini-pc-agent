@@ -1,6 +1,11 @@
 # Changelog — Gemini PC Agent
 
-## [1.5.0-rc.1] — 2026-12-06
+## [1.5.0] — 2026-12-07
+
+### Prerelease & Cross-Platform CI Fixes (post `-rc.1`)
+- `config.py`, `web/index.html`, `web/app.js`: prevented repeated `config.json.backup_v1_*` file creation during read-only pending-migration checks and added the Admin Dashboard `#migrationBanner` consent UI (`Accept v2 Migration` / `Keep v1 Config`).
+- `start.ps1`: fixed `Get-PublicUrl` `$LASTEXITCODE` handling in PowerShell 5.1 so `start.ps1 -Status` accurately reports `PublicURL` and `PublicHealth`.
+- `tests/test_guardrails.py`, `tests/test_phase8_context.py`, `tests/test_phase3.py`: resolved POSIX `/?` scope collision, Windows 8.3 short-path comparison, and cold `windows-latest` runner polling so `Cross-Platform CI` (`ubuntu-latest` + `windows-latest`) passes 100%.
 
 ### Restart Resilience & Observability (`M-INV` / `INC-008`)
 - `server.py`: added `StatelessGetGuardMiddleware` (returns `405 Method Not Allowed`

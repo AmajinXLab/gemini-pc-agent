@@ -164,3 +164,9 @@
 
 ## 2026-12-06 — Session 9: G7 Prerelease Cut (`v1.5.0-rc.1`)
 - **Focus:** Prepare `v1.5.0-rc.1` (`VERSION`, `CHANGELOG.md`, `release.yml`, AIDF docs), verify `release_gate.py --tag v1.5.0-rc.1` and `tests/test_release_gate.py`, merge into `main`, push + tag `v1.5.0-rc.1`, clean up `wt-phase1`, and restart local Windows services per user approval.
+
+## 2026-12-07 — Session 10: `-rc.1` Fixes, Cross-Platform CI Green & Stable Release `v1.5.0`
+- **Completed & Verified:**
+  - Fixed `config.py` v1→v2 pending-migration backup spam (`create_backup=False` on preview), added Admin Dashboard `#migrationBanner` consent UI (`web/index.html`, `web/app.js`), fixed `start.ps1 -Status` `Get-PublicUrl`, and fixed CI test portability (`tests/test_guardrails.py`, `tests/test_phase8_context.py`, `tests/test_phase3.py`).
+  - `Cross-Platform CI` run `47736025344` passed 100% on both `ubuntu-latest` (`1m36s`) and `windows-latest` (`2m38s`); live Windows MCP `initialize` & `tools/list` verified returning `62` tools.
+  - Bumped `VERSION` to `1.5.0`, finalized `CHANGELOG.md` and `docs/TASKS.md` (`T-022` → `DONE`), tagged `v1.5.0`, and published GitHub Release `v1.5.0 - Gemini Agent` via `gh`.

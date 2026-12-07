@@ -3,8 +3,8 @@
 - **Last Updated:** 2026-12-06
 - **Active Worktree & Branch:** `D:\jalal\Gemini-PC-Agent-wt-phase1` on `phase1-security-hardening`
 - **Production / Release Baseline:** `D:\jalal\Gemini-PC-Agent` on `main` (`048b0bb`, `VERSION`: `1.4.1`, tag `v1.4.1`) — **untouched**
-- **Active Milestone:** **`G7` Prerelease Cut (`v1.5.0-rc.1`)** — `M0`–`M6` + `M-INV` Point 1 ready for merge to `main`, CI verification (`ubuntu-latest` + `windows-latest`), and prerelease assets before final `v1.5.0`
-- **Gates Passed:** `G0`, `G1`, `G3`, `G4`, **`G6` (`M0`–`M6` + `M-INV` Point 1)**; entering **`G7` (`v1.5.0-rc.1`)**
+- **Active Milestone:** **`G7` Stable Release (`v1.5.0`)** — `M0`–`M6` + `M-INV` Point 1 merged, verified on `ubuntu-latest` + `windows-latest` CI, and released as `v1.5.0`
+- **Gates Passed:** `G0`, `G1`, `G3`, `G4`, `G6`, **`G7` (`v1.5.0`)**
 - **Revision Queue Summary:** `0 Queued`, `0 Planned`, `0 Done` (see `docs/REVISIONS.md`)
 - **Latest Verification Status (Windows `.venv`, executed 2026-12-06 in `wt-phase1` after final `M-INV` edits):**
   - PowerShell AST syntax check across all 6 `*.ps1` scripts: **0 parse errors** (`ALL_PS1_AST_0_ERRORS`)
@@ -19,4 +19,4 @@
   - `INC-008` live Gemini Web trace reproduction (non-production isolated funnel port): optional, `USER APPROVAL REQUIRED` (`NO MCP RESTART`).
   - Merge / Release (`T-005`, `T-022`): intentionally **deferred** under `ADR-002` (Option B) awaiting explicit user approval to merge `phase1-security-hardening` into `main`, bump `VERSION`, push, and tag.
 - **Pending User Decisions:**
-  - Verify `v1.5.0-rc.1` GitHub Actions CI + release assets + Windows/Linux staging checks before promoting stable `v1.5.0`.
+  - Optional: deploy `v1.5.0` cleanly onto Linux node (`<linux-deploy-dir>`) from GitHub Releases and verify `./start.sh --doctor` / `./start.sh --status`.
