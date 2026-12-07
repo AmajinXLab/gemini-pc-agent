@@ -71,8 +71,8 @@ async def isolated_main() -> int:
         check("F-305 start_job non-blocking", not err_j and job_id.startswith("job_"), f"id={job_id}")
         jtxt = ""
         if job_id:
-            for _ in range(120):
-                await asyncio.sleep(0.1)
+            for _ in range(24):
+                await asyncio.sleep(0.5)
                 _, jtxt = await call_mcp("get_job_output", {"job_id": job_id})
                 if "status: succeeded" in jtxt or "status: done" in jtxt:
                     break
