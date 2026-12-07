@@ -1,5 +1,12 @@
 # Changelog — Gemini PC Agent
 
+## [1.5.1] — 2026-12-07
+
+### Admin Dashboard Simplification & Realtime Logs
+- `web/index.html`, `web/style.css`, `web/i18n.js`: consolidated sidebar navigation from 11 to 7 main tabs with sub-tabs (`Tools` → *Built-in Tools* / *External MCP*; `Security` → *Profiles & Scope* / *Guardrails & 2FA* / *Undo Stack*; `Workspace` → *Prompts & Memory* / *Scheduled Tasks* / *Gallery & Jobs*; `Logs` → *System Logs* / *Audit Log*) and removed duplicate controls (*Quick Controls* panel, sidebar *Restart Agent* button, duplicate *Security Profile* switcher in Tools, duplicate *Default Policy* selector in Settings, and duplicate `actions.log` option in System Logs).
+- `web/app.js`: persisted active tab, sub-tab, and selected log file in `localStorage` and URL hash (`#<tab>/<subtab>`) so refreshing stays on the last opened view.
+- `web/index.html`, `web/app.js`: added `Live (2s)` auto-refresh polling with `LIVE`/`PAUSED` status indicator and `Auto-scroll` in *System Logs*, plus live SSE row updates in *Audit Log*.
+
 ## [1.5.0] — 2026-12-07
 
 ### Prerelease & Cross-Platform CI Fixes (post `-rc.1`)
