@@ -1,5 +1,11 @@
 # Changelog — Gemini PC Agent
 
+## [1.5.2] — 2026-12-07
+
+### Bug Fixes
+- `config.example.json`: updated `"version": 1` to `"version": 2` (reported in Issue #1) so fresh installations are no longer stuck in pending-migration fail-closed mode (`tools_visible: 0`) after choosing a security profile.
+- `release_gate.py`: enforced `config.example.json` `version == config.SCHEMA_VERSION` in `validate_config_example()` to prevent schema version drift in future releases.
+
 ## [1.5.1] — 2026-12-07
 
 ### Admin Dashboard Simplification & Realtime Logs
