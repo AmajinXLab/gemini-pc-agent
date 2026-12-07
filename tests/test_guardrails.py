@@ -71,7 +71,7 @@ async def isolated_main() -> int:
         check("F-202 block System32 path", err_sys, txt_sys[:70])
 
         # 3. F-203 Command regex denylist & secret redaction
-        err_cmd, txt_cmd = await call_mcp("run_command", {"command": "diskpart /?"})
+        err_cmd, txt_cmd = await call_mcp("run_command", {"command": "diskpart"})
         check("F-203 block denylisted command", err_cmd and "denylist" in txt_cmd.lower(), txt_cmd[:70])
         redacted = security.sanitize_output(f"leaked={env['fake_mcp_token']}")
         check("F-203 secret redaction", env["fake_mcp_token"] not in redacted and "[REDACTED]" in redacted)

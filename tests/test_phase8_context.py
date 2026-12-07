@@ -942,9 +942,10 @@ async def run_isolated_integration_checks() -> None:
             # 7 (W5 proof). Undo snapshots & audit log entries went strictly to temp dir
             iso_undo = json.loads(undo_idx.read_text(encoding="utf-8")) if undo_idx.exists() else []
             iso_log = action_log.read_text(encoding="utf-8") if action_log.exists() else ""
+            tdp_norm = str(tdp.resolve()).lower()
             check(
                 "Isolation W5a: memory_write undo snapshots captured inside temp dir",
-                len(iso_undo) >= 3 and all(str(tdp) in str(item.get("original_path", "")) for item in iso_undo),
+                len(iso_undo) >= 3 and all(tdp_norm in str(Path(str(item.get("original_path", ""))).resolve()).lower() for item in iso_undo),
                 f"temp_undo_entries={len(iso_undo)}",
             )
             check(
