@@ -66,16 +66,16 @@ async def isolated_main() -> int:
         check("F-310 read_file line range", not err_r and "2: beta" in txt_r and "3: line3" in txt_r)
 
         # F-305: start_job + get_job_output via isolated ProcessSupervisor
-        err_j, txt_j = await call_mcp("start_job", {"command": "echo JOB_PHASE3_OK", "label": "test-p3"})
+        job_args = {"command": "echo JOB_PHASE3_OK", "label": "test-p3"}
+        if sys.platform == "win32":
+            job_args["shell"] = "cmd"
+        err_j, txt_j = await call_mcp("start_job", job_args)
         job_id = txt_j.split("started ")[1].split()[0] if "started " in txt_j else ""
         check("F-305 start_job non-blocking", not err_j and job_id.startswith("job_"), f"id={job_id}")
         jtxt = ""
         if job_id:
-            for _ in range(24):
-                await asyncio.sleep(0.5)
-                _, jtxt = await call_mcp("get_job_output", {"job_id": job_id})
-                if "status: succeeded" in jtxt or "status: done" in jtxt:
-                    break
+            await asyncio.to_thread(env["supervisor"].wait_job_sync, job_id, timeout=30.0)
+            _, jtxt = await call_mcp("get_job_output", {"job_id": job_id})
         check("F-305 get_job_output completed", "JOB_PHASE3_OK" in jtxt, jtxt.splitlines()[0] if jtxt else "")
 
         # F-306: memory_write + memory_read
