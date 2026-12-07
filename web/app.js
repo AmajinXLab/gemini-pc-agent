@@ -1,4 +1,10 @@
 (() => {
+  const STORAGE_KEYS = {
+    activeTab: "gpa_active_tab",
+    activeSubTabs: "gpa_active_subtabs",
+    logFile: "gpa_log_file",
+  };
+
   const state = {
     csrf: "",
     es: null,
@@ -10,6 +16,10 @@
     selectedDrive: null,
     lastDisks: {},
     activeTab: "dashboard",
+    activeSubTabs: {},
+    logTimer: null,
+    logFetching: false,
+    lastSysLogText: "",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -409,14 +419,6 @@
       mobBadge.textContent = countStr;
       mobBadge.classList.toggle("hidden", !hasPending);
     }
-    if ($("quickAprSummary")) {
-      $("quickAprSummary").textContent = hasPending
-        ? `Pending: ${pending[0].tool} (awaiting approval)`
-        : "No pending approval requests";
-    }
-    if ($("quickAprCtaBtn")) {
-      $("quickAprCtaBtn").textContent = `Approvals (${pending.length}) →`;
-    }
 
     const quick = $("mobileQuickApr");
     if (quick) {
@@ -651,21 +653,18 @@
     }
   }
 
-  async function loadToolsProfileSwitcher() {
-    const sel = $("toolsProfileSelect");
+  async function syncToolsDefaultPolicy() {
+    const sel = $("toolsDefaultPolicySelect");
     if (!sel) return;
-    const r = await api("/api/profiles");
-    if (!r.ok) return;
-    const data = await r.json();
-    const active = data.active_profile || "";
-    sel.innerHTML = "";
-    for (const p of data.profiles || []) {
-      const opt = document.createElement("option");
-      opt.value = p.id;
-      opt.textContent = p.name;
-      if (p.id === active) opt.selected = true;
-      sel.appendChild(opt);
-    }
+    try {
+      const r = await api("/api/config");
+      if (!r.ok) return;
+      const data = await r.json();
+      const cfg = data.config || {};
+      state.config = cfg;
+      const pol = (cfg.security && cfg.security.default_policy) || "deny";
+      sel.value = pol;
+    } catch {}
   }
 
   async function loadTools() {
@@ -674,7 +673,7 @@
     state.toolsList = data.tools || [];
     renderToolCatPills();
     renderToolsTable();
-    await loadToolsProfileSwitcher();
+    await syncToolsDefaultPolicy();
   }
 
   async function applyPreset(preset) {
@@ -893,7 +892,11 @@
     };
     es.addEventListener("status", (ev) => renderStatus(JSON.parse(ev.data)));
     es.addEventListener("system", (ev) => renderSystem(JSON.parse(ev.data)));
-    es.addEventListener("log", (ev) => appendLiveLog(JSON.parse(ev.data)));
+    es.addEventListener("log", (ev) => {
+      const item = JSON.parse(ev.data);
+      appendLiveLog(item);
+      prependLiveAuditRow(item);
+    });
     es.addEventListener("approvals", (ev) => renderApprovals(JSON.parse(ev.data)));
   }
 
@@ -1037,13 +1040,103 @@
     }
   }
 
-  // --- System logs tab ---
-  async function loadSysLog() {
-    const name = $("logFileSelect").value;
-    const lines = $("logLinesInput").value || "150";
-    const r = await api(`/api/logs/${encodeURIComponent(name)}?lines=${encodeURIComponent(lines)}`);
-    const data = await r.json();
-    $("sysLogPre").textContent = (data.lines || []).join("\n") || "(empty)";
+  function prependLiveAuditRow(item) {
+    if (state.activeTab !== "logs" || getSavedSubTab("logs") !== "audit") return;
+    const liveChk = $("auditLiveToggle");
+    if (liveChk && !liveChk.checked) return;
+    const body = $("auditBody");
+    if (!body) return;
+    const toolFilter = ($("auditTool") && $("auditTool").value) || "";
+    const queryFilter = (($("auditQuery") && $("auditQuery").value) || "").trim().toLowerCase();
+    if (toolFilter && item.tool !== toolFilter) return;
+    const hay = `${item.timestamp || ""} ${item.tool || ""} ${item.detail || ""}`.toLowerCase();
+    if (queryFilter && !hay.includes(queryFilter)) return;
+
+    if (body.firstElementChild && body.firstElementChild.textContent.includes("No matching entries.")) {
+      body.innerHTML = "";
+    }
+    state.auditEntries.unshift(item);
+    const tr = document.createElement("tr");
+    const td1 = document.createElement("td");
+    td1.className = "mono";
+    td1.textContent = item.timestamp || "";
+    const td2 = document.createElement("td");
+    td2.innerHTML = `<span class="log-tool"></span>`;
+    td2.firstChild.textContent = item.tool || "";
+    const td3 = document.createElement("td");
+    td3.className = "mono";
+    td3.textContent = item.detail || "";
+    tr.append(td1, td2, td3);
+    body.prepend(tr);
+    const maxRows = Number(($("auditLimit") && $("auditLimit").value) || 200);
+    while (body.children.length > maxRows) body.lastElementChild.remove();
+  }
+
+  // --- System logs tab & realtime polling ---
+  function syncLogLiveBadge() {
+    const badge = $("logLiveBadge");
+    const chk = $("logLiveToggle");
+    if (!badge) return;
+    const active = Boolean(chk && chk.checked && state.activeTab === "logs" && getSavedSubTab("logs") === "system");
+    badge.classList.toggle("active", active);
+    badge.textContent = active ? "LIVE" : "PAUSED";
+  }
+
+  async function loadSysLog({ silent = false } = {}) {
+    if (state.logFetching) return;
+    const sel = $("logFileSelect");
+    const pre = $("sysLogPre");
+    if (!sel || !pre) return;
+    state.logFetching = true;
+    try {
+      const name = sel.value;
+      const lines = ($("logLinesInput") && $("logLinesInput").value) || "150";
+      const r = await api(`/api/logs/${encodeURIComponent(name)}?lines=${encodeURIComponent(lines)}`);
+      if (!r.ok) return;
+      const data = await r.json();
+      const text = (data.lines || []).join("\n") || "(empty)";
+      if (!silent || text !== state.lastSysLogText) {
+        state.lastSysLogText = text;
+        pre.textContent = text;
+        const autoScroll = $("logAutoScrollToggle");
+        if (autoScroll && autoScroll.checked) {
+          pre.scrollTop = pre.scrollHeight;
+        }
+      }
+    } catch {
+    } finally {
+      state.logFetching = false;
+    }
+  }
+
+  function stopLogLivePolling() {
+    if (state.logTimer) {
+      clearInterval(state.logTimer);
+      state.logTimer = null;
+    }
+    syncLogLiveBadge();
+  }
+
+  function startLogLivePolling() {
+    stopLogLivePolling();
+    const chk = $("logLiveToggle");
+    if (!chk || !chk.checked) {
+      syncLogLiveBadge();
+      return;
+    }
+    if (state.activeTab !== "logs" || getSavedSubTab("logs") !== "system") {
+      syncLogLiveBadge();
+      return;
+    }
+    state.logTimer = setInterval(() => {
+      if (document.hidden) return;
+      if (state.activeTab !== "logs" || getSavedSubTab("logs") !== "system") {
+        stopLogLivePolling();
+        return;
+      }
+      loadSysLog({ silent: true });
+    }, 2000);
+    syncLogLiveBadge();
   }
 
   // --- Control actions ---
@@ -1343,46 +1436,129 @@
     }
   }
 
-  // --- Tab routing ---
+  // --- Tab routing & persistence ---
   const TAB_META = {
     dashboard: ["Dashboard", "Real-time status, resources & live log"],
     approvals: ["Approval Queue", "Live authorization for tools set to 'ask'"],
-    tools: ["Tool Policies", "Configure allow / ask / deny per tool with instant hot-reload"],
-    mcpext: ["External MCP Hub", "Bridge external MCP servers (Obsidian, Blender, Notion, SQLite, etc.)"],
-    security: ["Security & Undo", "Access scope, path sandbox, command denylist, rate limit, TOTP & snapshot restore"],
-    gallery: ["Gallery, Jobs & Command History", "Screenshot previews, long-running jobs & command re-run"],
-    prompts: ["Prompts & Memory", "Reusable prompts, persistent memory.md & session export"],
-    tasks: ["Scheduled Tasks", "Local watchdog cron running without Gemini quota"],
+    tools: ["Tools & External MCP", "Built-in tool policies & external MCP bridges"],
+    security: ["Security & Undo", "Profiles, access scope, guardrails, TOTP & snapshot restore"],
+    workspace: ["Workspace", "Prompts, persistent memory, scheduled tasks, gallery & jobs"],
+    logs: ["Logs & Audit", "Live system logs and complete tool audit history"],
     settings: ["Settings", "config.json editor (single source of truth)"],
-    audit: ["Audit Log", "Complete history of mutating agent actions"],
-    logs: ["System Logs", "Tail server, watchdog, admin & tunnel logs"],
   };
+
+  const LEGACY_TAB_MAP = {
+    mcpext: ["tools", "mcpext"],
+    audit: ["logs", "audit"],
+    gallery: ["workspace", "gallery"],
+    prompts: ["workspace", "prompts"],
+    tasks: ["workspace", "tasks"],
+  };
+
+  const SUBTAB_DEFAULTS = {
+    tools: "builtin",
+    security: "profiles",
+    workspace: "prompts",
+    logs: "system",
+  };
+
+  try {
+    const rawSub = localStorage.getItem(STORAGE_KEYS.activeSubTabs);
+    if (rawSub) state.activeSubTabs = JSON.parse(rawSub) || {};
+  } catch {
+    state.activeSubTabs = {};
+  }
+
+  function getSavedSubTab(group) {
+    return state.activeSubTabs[group] || SUBTAB_DEFAULTS[group] || "";
+  }
+
+  function persistRoute(tab, subtab) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.activeTab, tab);
+      localStorage.setItem(STORAGE_KEYS.activeSubTabs, JSON.stringify(state.activeSubTabs));
+    } catch {}
+    const hash = subtab ? `#${tab}/${subtab}` : `#${tab}`;
+    if (window.location.hash !== hash) {
+      try {
+        history.replaceState(null, "", hash);
+      } catch {
+        window.location.hash = hash;
+      }
+    }
+  }
 
   function renderTabHeader(name) {
     const t = window.I18N ? window.I18N.t : null;
     const titleKey = `tab_${name}_title`;
     const subKey = `tab_${name}_sub`;
-    $("pageTitle").textContent = (t && t(titleKey) !== titleKey) ? t(titleKey) : TAB_META[name][0];
-    $("pageSub").textContent = (t && t(subKey) !== subKey) ? t(subKey) : TAB_META[name][1];
+    const fallback = TAB_META[name] || TAB_META.dashboard;
+    $("pageTitle").textContent = (t && t(titleKey) !== titleKey) ? t(titleKey) : fallback[0];
+    $("pageSub").textContent = (t && t(subKey) !== subKey) ? t(subKey) : fallback[1];
   }
 
-  function switchTab(name) {
-    state.activeTab = name;
-    document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
-    document.querySelectorAll(".mob-nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
-    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
+  function loadSubTabData(group, subtab) {
+    if (group === "tools") {
+      if (subtab === "builtin") loadTools();
+      if (subtab === "mcpext") loadMcpExternal();
+    } else if (group === "security") {
+      if (subtab === "profiles" || subtab === "guardrails") loadSecurityTab();
+      if (subtab === "undo") loadUndo();
+    } else if (group === "workspace") {
+      if (subtab === "prompts") { loadPrompts(); loadMemory(); loadAgentRules(); }
+      if (subtab === "tasks") loadTasks();
+      if (subtab === "gallery") { loadShots(); loadJobs(); loadRecentCommands(); }
+    } else if (group === "logs") {
+      if (subtab === "system") {
+        loadSysLog();
+        startLogLivePolling();
+      } else {
+        stopLogLivePolling();
+        if (subtab === "audit") loadAudit();
+      }
+    }
+  }
+
+  function switchSubTab(group, subtab, { persist = true } = {}) {
+    const panel = document.querySelector(`[data-subtab-group="${group}"]`);
+    if (!panel) return;
+    const validTarget = panel.querySelector(`.subtab-panel[data-subtab-panel="${subtab}"]`);
+    const target = validTarget ? subtab : (SUBTAB_DEFAULTS[group] || "");
+    state.activeSubTabs[group] = target;
+    panel.querySelectorAll(".subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.subtab === target));
+    panel.querySelectorAll(".subtab-panel").forEach((p) => p.classList.toggle("active", p.dataset.subtabPanel === target));
+    if (persist) persistRoute(state.activeTab, target);
+    loadSubTabData(group, target);
+  }
+
+  function switchTab(name, subtabOverride = null) {
+    let targetTab = name;
+    let targetSub = subtabOverride;
+    if (LEGACY_TAB_MAP[name]) {
+      targetTab = LEGACY_TAB_MAP[name][0];
+      targetSub = targetSub || LEGACY_TAB_MAP[name][1];
+    }
+    if (!TAB_META[targetTab]) targetTab = "dashboard";
+
+    if (targetTab !== "logs") stopLogLivePolling();
+
+    state.activeTab = targetTab;
+    document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === targetTab));
+    document.querySelectorAll(".mob-nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === targetTab));
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${targetTab}`));
     if ($("appView")) $("appView").classList.remove("drawer-open");
-    renderTabHeader(name);
-    if (name === "approvals") loadApprovals();
-    if (name === "tools") loadTools();
-    if (name === "mcpext") loadMcpExternal();
-    if (name === "security") loadSecurityTab();
-    if (name === "gallery") { loadShots(); loadJobs(); loadRecentCommands(); }
-    if (name === "prompts") { loadPrompts(); loadMemory(); loadAgentRules(); }
-    if (name === "tasks") loadTasks();
-    if (name === "settings") { loadConfig(); loadTunnelStatus(); }
-    if (name === "audit") loadAudit();
-    if (name === "logs") loadSysLog();
+    renderTabHeader(targetTab);
+
+    if (SUBTAB_DEFAULTS[targetTab]) {
+      const sub = targetSub || getSavedSubTab(targetTab);
+      persistRoute(targetTab, sub);
+      switchSubTab(targetTab, sub, { persist: false });
+      return;
+    }
+
+    persistRoute(targetTab, null);
+    if (targetTab === "approvals") loadApprovals();
+    if (targetTab === "settings") { loadConfig(); loadTunnelStatus(); }
   }
 
   window.addEventListener("gpa:langchange", () => {
@@ -1417,6 +1593,7 @@
   });
 
   $("logoutBtn").addEventListener("click", async () => {
+    stopLogLivePolling();
     await api("/api/logout", { method: "POST" }).catch(() => {});
     state.csrf = "";
     showLogin();
@@ -1428,6 +1605,12 @@
   document.querySelectorAll(".mob-nav-btn").forEach((btn) =>
     btn.addEventListener("click", () => switchTab(btn.dataset.tab))
   );
+  document.querySelectorAll("[data-subtab-group] .subtab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const groupEl = btn.closest("[data-subtab-group]");
+      if (groupEl) switchSubTab(groupEl.dataset.subtabGroup, btn.dataset.subtab);
+    });
+  });
   if ($("mobileMenuBtn")) {
     $("mobileMenuBtn").addEventListener("click", () => $("appView").classList.toggle("drawer-open"));
   }
@@ -1451,27 +1634,9 @@
       if (ev.key === "Enter") {
         const q = $("globalSearchInput").value.trim();
         if ($("toolsSearch")) $("toolsSearch").value = q;
-        switchTab("tools");
+        switchTab("tools", "builtin");
       }
     });
-  }
-  if ($("quickJumpInput")) {
-    $("quickJumpInput").addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") {
-        const q = $("quickJumpInput").value.trim();
-        if ($("toolsSearch")) $("toolsSearch").value = q;
-        switchTab("tools");
-      }
-    });
-  }
-  document.querySelectorAll("[data-jump-tab]").forEach((btn) =>
-    btn.addEventListener("click", () => switchTab(btn.dataset.jumpTab))
-  );
-  if ($("quickCheckPubBtn")) {
-    $("quickCheckPubBtn").addEventListener("click", () => $("checkPubBtn").click());
-  }
-  if ($("quickAprCtaBtn")) {
-    $("quickAprCtaBtn").addEventListener("click", () => switchTab("approvals"));
   }
   if ($("refreshDashBtn")) {
     $("refreshDashBtn").addEventListener("click", async () => {
@@ -1493,19 +1658,19 @@
   document.querySelectorAll("[data-preset]").forEach((btn) =>
     btn.addEventListener("click", () => applyPreset(btn.dataset.preset))
   );
-  if ($("toolsProfileApplyBtn")) {
-    $("toolsProfileApplyBtn").addEventListener("click", async () => {
-      const sel = $("toolsProfileSelect");
-      const pid = sel && sel.value;
-      if (!pid) return;
-      const res = await api(`/api/profiles/${encodeURIComponent(pid)}/apply`, { method: "POST" });
-      const d = await res.json().catch(() => ({}));
-      if (res.ok) {
-        const label = (d.profile && d.profile.name) || pid;
-        showToast(`Profile '${label}' applied (hot-reload).`);
+  if ($("toolsDefaultPolicySelect")) {
+    $("toolsDefaultPolicySelect").addEventListener("change", async () => {
+      const val = $("toolsDefaultPolicySelect").value;
+      const r = await api("/api/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ security: { default_policy: val } }),
+      });
+      if (r.ok) {
+        showToast(`Default policy set to '${val}' (hot-reload).`);
         await loadTools();
       } else {
-        showToast(`Failed: ${d.error || res.status}`);
+        showToast("Failed to update default policy.", "err");
       }
     });
   }
@@ -1710,8 +1875,22 @@
     window.location.href = `/api/logs/audit?limit=${limit}&q=${q}&tool=${tool}&format=csv`;
   });
 
-  $("logRefreshBtn").addEventListener("click", loadSysLog);
-  $("logFileSelect").addEventListener("change", loadSysLog);
+  $("logRefreshBtn").addEventListener("click", () => loadSysLog());
+  $("logFileSelect").addEventListener("change", () => {
+    try { localStorage.setItem(STORAGE_KEYS.logFile, $("logFileSelect").value); } catch {}
+    state.lastSysLogText = "";
+    loadSysLog();
+  });
+  if ($("logLiveToggle")) {
+    $("logLiveToggle").addEventListener("change", () => {
+      if ($("logLiveToggle").checked) {
+        loadSysLog();
+        startLogLivePolling();
+      } else {
+        stopLogLivePolling();
+      }
+    });
+  }
 
   $("refreshShotsBtn").addEventListener("click", loadShots);
   $("refreshJobsBtn").addEventListener("click", loadJobs);
@@ -1925,9 +2104,33 @@
     $("btnMigrationDecline").addEventListener("click", () => submitMigrationDecision("decline"));
   }
 
+  function restoreSavedRoute() {
+    try {
+      const savedLog = localStorage.getItem(STORAGE_KEYS.logFile);
+      const logSel = $("logFileSelect");
+      if (savedLog && logSel && Array.from(logSel.options).some((o) => o.value === savedLog)) {
+        logSel.value = savedLog;
+      }
+    } catch {}
+
+    const rawHash = (window.location.hash || "").replace(/^#/, "").trim();
+    if (rawHash) {
+      const [tabPart, subPart] = rawHash.split("/");
+      if (tabPart) {
+        switchTab(tabPart, subPart || null);
+        return;
+      }
+    }
+
+    let savedTab = "dashboard";
+    try { savedTab = localStorage.getItem(STORAGE_KEYS.activeTab) || "dashboard"; } catch {}
+    switchTab(savedTab);
+  }
+
   async function bootAuthenticated() {
     showApp();
     startSSE();
+    restoreSavedRoute();
     checkForUpdates(false).catch(() => {});
     checkMigrationStatus().catch(() => {});
     const r = await api("/api/logs/audit?limit=15");
