@@ -192,6 +192,37 @@ def _read_block(conn: socket.socket, timeout: float, max_size: int) -> bytes:
     return data
 
 
+def _parse_framing_headers(header_lines: list[str]) -> tuple[int, int | None, str | None]:
+    """Validate Content-Length / Transfer-Encoding strictly (fail-closed).
+
+    Returns `(content_length, error_status, error_detail)`.
+    """
+    te_vals: list[str] = []
+    cl_vals: list[str] = []
+    for line in header_lines:
+        if ":" not in line:
+            continue
+        name, val = line.split(":", 1)
+        lname = name.strip().lower()
+        if lname == "transfer-encoding":
+            te_vals.append(val.strip())
+        elif lname == "content-length":
+            cl_vals.append(val.strip())
+
+    if te_vals and cl_vals:
+        return 0, 400, "ambiguous framing: Content-Length with Transfer-Encoding"
+    if te_vals:
+        return 0, 501, "Transfer-Encoding not supported"
+    if len(cl_vals) > 1:
+        return 0, 400, "duplicate Content-Length"
+    if len(cl_vals) == 1:
+        raw_cl = cl_vals[0]
+        if not raw_cl or not raw_cl.isascii() or not raw_cl.isdigit():
+            return 0, 400, "invalid Content-Length"
+        return int(raw_cl), None, None
+    return 0, None, None
+
+
 def _copy(src: socket.socket, dst: socket.socket, stop: threading.Event) -> None:
     """Copy bytes from `src` to `dst` until `src` reaches EOF or `stop` is set.
 
@@ -231,8 +262,13 @@ class _ProxyHandler(socketserver.BaseRequestHandler):
         if not raw:
             return
         try:
-            header_section = raw.split(b"\r\n\r\n", 1)[0].decode("utf-8", "replace")
-            first_line = header_section.split("\r\n", 1)[0]
+            if b"\r\n\r\n" not in raw:
+                self._reject(conn, 400, "incomplete request headers")
+                return
+            head_bytes, body_remainder = raw.split(b"\r\n\r\n", 1)
+            header_section = head_bytes.decode("utf-8", "replace")
+            header_lines = header_section.split("\r\n")
+            first_line = header_lines[0]
             parts = first_line.split(None, 2)
             if len(parts) < 2:
                 self._reject(conn, 400, "malformed request line")
@@ -269,11 +305,25 @@ class _ProxyHandler(socketserver.BaseRequestHandler):
                 self._reject(conn, 403, err)
                 return
 
-            dest = socket.create_connection((pinned_ip, port), timeout=_READ_TIMEOUT)
-            dest.settimeout(_READ_TIMEOUT)
+            content_length, frame_err_status, frame_err_detail = _parse_framing_headers(header_lines[1:])
+            if frame_err_status is not None:
+                self._reject(conn, frame_err_status, frame_err_detail or "invalid framing")
+                return
+
+            body = b""
+            if content_length > 0:
+                body = body_remainder[:content_length]
+                if len(body) < content_length:
+                    conn.settimeout(_READ_TIMEOUT)
+                    while len(body) < content_length:
+                        chunk = conn.recv(min(65536, content_length - len(body)))
+                        if not chunk:
+                            return
+                        body += chunk
+
             req_lines = [f"{method} {path} HTTP/1.1"]
             host_set = False
-            for line in header_section.split("\r\n")[1:]:
+            for line in header_lines[1:]:
                 if line.lower().startswith("host:"):
                     req_lines.append(f"Host: {host}" + (f":{port}" if port not in (80, 443) else ""))
                     host_set = True
@@ -283,23 +333,9 @@ class _ProxyHandler(socketserver.BaseRequestHandler):
                 req_lines.insert(1, f"Host: {host}" + (f":{port}" if port not in (80, 443) else ""))
             req_lines.append("Connection: close")
             request_head = ("\r\n".join(req_lines) + "\r\n\r\n").encode("utf-8", "replace")
-            # Read any request body (Content-Length) so the upstream receives a
-            # complete request before we stream the response back one-way.
-            body = b""
-            for line in header_section.split("\r\n")[1:]:
-                if line.lower().startswith("content-length:"):
-                    try:
-                        length = int(line.split(":", 1)[1].strip())
-                    except ValueError:
-                        length = 0
-                    if length > 0:
-                        conn.settimeout(_READ_TIMEOUT)
-                        while len(body) < length:
-                            chunk = conn.recv(min(65536, length - len(body)))
-                            if not chunk:
-                                break
-                            body += chunk
-                    break
+
+            dest = socket.create_connection((pinned_ip, port), timeout=_READ_TIMEOUT)
+            dest.settimeout(_READ_TIMEOUT)
             try:
                 dest.sendall(request_head + body)
             except OSError:
