@@ -60,7 +60,7 @@ Windows 10/11 or Linux Desktop/Headless + External MCP Hub (mcp_servers.json)
 
 ### Prerequisites
 - **Windows 10/11** (interactive logged-in desktop session required for GUI tools)
-- **Python 3.11 – 3.14**
+- **Python 3.11 – 3.13** (verified in CI matrix across Windows and Ubuntu)
 - **Tailscale** (recommended — gives a free, permanent `https://<your-host>.ts.net` URL) or **cloudflared** (temporary URL)
 
 ### 1. Tailscale One-Time Setup (Recommended for Permanent URL)
@@ -177,17 +177,19 @@ chmod +x setup.sh start.sh new-token.sh
 
 ## Verification Tests
 
+All CI and release builds share the same reusable quality gate ([`.github/workflows/security-gate.yml`](.github/workflows/security-gate.yml)) across **Windows** and **Ubuntu** (`Python 3.11 – 3.13`), plus **Browser SSRF** runtime tests (`Python 3.12` + Playwright Chromium):
+
+- **Core, M7 & Security Suites (Cross-Platform)**: `test_release_gate.py`, `test_platform_os.py`, `test_tailscale_isolation.py`, `test_process_supervisor.py`, `test_file_writing_compat.py`, `test_linux_parity.py`, `test_doctor.py`, `test_restart_resilience.py`, `test_package1_fresh_install.py`, `test_egress_proxy_http.py`, `test_egress_proxy_resource.py`, `test_phase0_security.py`, `test_phase8_context.py`, `test_symlink_junction_containment.py`, `test_dns_rebinding.py`, and isolated legacy integration suites (`test_auth.py` – `test_phase7.py`).
+- **Platform-Specific Checks**: `bash -n *.sh` + POSIX guardrails run on **Linux**; PowerShell AST syntax checks (`*.ps1`) run on **Windows**.
+- **Browser Runtime Suite (Requires Chromium)**: `pytest tests/test_browser_ssrf_runtime.py -v` after `playwright install chromium`.
+- **Release Gate**: `.github/workflows/release.yml` resolves the exact tag `commit_sha`, runs `security-gate.yml` against that SHA, and publishes assets only after all mandatory gates pass.
+
 ```powershell
-.\.venv\Scripts\python.exe .\tests\test_auth.py https://<your-host>.ts.net (Get-Content .\secret-token.txt -Raw).Trim()
-.\.venv\Scripts\python.exe .\tests\test_tools.py (Get-Content .\public-url.txt -Raw).Trim()
-.\.venv\Scripts\python.exe .\tests\test_guardrails.py
-.\.venv\Scripts\python.exe .\tests\test_phase3.py
-.\.venv\Scripts\python.exe .\tests\test_phase4.py
-.\.venv\Scripts\python.exe .\tests\test_phase5.py
-.\.venv\Scripts\python.exe .\tests\test_phase6a.py
-.\.venv\Scripts\python.exe .\tests\test_phase6b.py
-.\.venv\Scripts\python.exe .\tests\test_phase7.py
-.\.venv\Scripts\python.exe .\tests\test_phase8_context.py
+.\.venv\Scripts\python.exe -u release_gate.py
+.\.venv\Scripts\python.exe -u tests\test_phase0_security.py
+.\.venv\Scripts\python.exe -u tests\test_egress_proxy_http.py
+.\.venv\Scripts\python.exe -u tests\test_egress_proxy_resource.py
+.\.venv\Scripts\python.exe -u -m pytest tests\test_browser_ssrf_runtime.py -v
 ```
 
 ## Troubleshooting: Frequent Disconnects

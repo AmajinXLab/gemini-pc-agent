@@ -12,22 +12,24 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  gate:
-    name: Release Gate & Acceptance Checks
+  resolve:
+    name: Resolve Tag & Commit SHA
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       tag: ${{ steps.resolve_tag.outputs.tag }}
       prerelease: ${{ steps.resolve_tag.outputs.prerelease }}
+      commit_sha: ${{ steps.resolve_tag.outputs.commit_sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Resolve release tag
+      - name: Resolve release tag & exact commit SHA
         id: resolve_tag
         shell: bash
         run: |
@@ -39,55 +41,63 @@ jobs:
               TAG="$(git describe --tags --match 'v*' --abbrev=0)"
             fi
           fi
+          COMMIT_SHA="$(git rev-list -n 1 "$TAG")"
+          if [ -z "$COMMIT_SHA" ]; then
+            echo "ERROR: Could not resolve commit SHA for tag $TAG" >&2
+            exit 1
+          fi
           PRE="false"
           if [[ "$TAG" == *-rc* || "$TAG" == *-alpha* || "$TAG" == *-beta* ]]; then
             PRE="true"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
+          echo "Resolved $TAG -> $COMMIT_SHA (prerelease=$PRE)"
 
-      - name: Set up Python 3.12 & venv
+      - name: Set up Python 3.12 for release gate check
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Install dependencies & verify release gate
+      - name: Verify release gate policy on exact tag commit
         shell: bash
         run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install --upgrade pip -q
-          .venv/bin/python -m pip install -r requirements.txt -q
-          .venv/bin/python -c "from importlib.metadata import version; v=version('mcp'); assert v.startswith('1.'), v"
-          .venv/bin/python -m py_compile *.py tools/*.py tests/*.py
-          for s in *.sh; do bash -n "$s"; done
-          .venv/bin/python release_gate.py --tag "${{ steps.resolve_tag.outputs.tag }}"
+          git checkout --detach "${{ steps.resolve_tag.outputs.commit_sha }}"
+          python release_gate.py --tag "${{ steps.resolve_tag.outputs.tag }}"
 
-      - name: Run release gate isolated tests
-        shell: bash
-        run: |
-          for suite in \
-            tests/test_release_gate.py \
-            tests/test_platform_os.py \
-            tests/test_tailscale_isolation.py \
-            tests/test_process_supervisor.py \
-            tests/test_file_writing_compat.py \
-            tests/test_linux_parity.py \
-            tests/test_doctor.py \
-            tests/test_restart_resilience.py \
-            tests/test_phase0_security.py \
-            tests/test_phase8_context.py; do
-            .venv/bin/python -u "$suite"
-          done
+  security_gate:
+    name: Full Security & Cross-Platform Gate
+    needs: [resolve]
+    uses: ./.github/workflows/security-gate.yml
+    with:
+      ref: ${{ needs.resolve.outputs.commit_sha }}
+      release_tag: ${{ needs.resolve.outputs.tag }}
 
   release:
     name: Build & Attach Installer Assets
-    needs: [gate]
+    needs: [resolve, security_gate]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
-      - name: Checkout repository
+      - name: Checkout exact verified commit SHA
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.resolve.outputs.commit_sha }}
           fetch-depth: 0
+
+      - name: Verify checkout matches gated commit SHA
+        shell: bash
+        run: |
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          EXPECTED_SHA="${{ needs.resolve.outputs.commit_sha }}"
+          if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+            echo "ERROR: HEAD ($ACTUAL_SHA) != verified commit_sha ($EXPECTED_SHA)" >&2
+            exit 1
+          fi
+          echo "Verified release commit SHA: $ACTUAL_SHA"
 
       - name: Prepare OS-labeled installer assets
         shell: bash
@@ -127,9 +137,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          TAG="${{ needs.gate.outputs.tag }}"
+          TAG="${{ needs.resolve.outputs.tag }}"
           PRE_FLAG=""
-          if [[ "${{ needs.gate.outputs.prerelease }}" == "true" ]]; then
+          if [[ "${{ needs.resolve.outputs.prerelease }}" == "true" ]]; then
             PRE_FLAG="--prerelease"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
