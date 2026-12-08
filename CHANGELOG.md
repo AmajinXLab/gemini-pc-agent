@@ -1,6 +1,6 @@
 # Changelog — Gemini PC Agent
 
-## [1.6.0] — Unreleased (Pending Hosted CI & Tag)
+## [1.6.0] — 2026-12-08
 
 ### Security Defaults & Onboarding (`M7` / Package 1)
 - `config.py`, `config.example.json`, `profiles.py`, `setup.ps1`, `setup.sh`, `web/index.html`, `web/app.js`: aligned fresh-install defaults and the `safe_coding` profile with least-privilege (`default_policy="deny"`, `require_approval=true`, `access_scope.mode="project"`, `allowed_projects=[]`, `tunnel.expose="private"`), added workspace onboarding guidance, and gated public Tailscale Funnel exposure on explicit opt-in consent while preserving existing user configs and tokens.

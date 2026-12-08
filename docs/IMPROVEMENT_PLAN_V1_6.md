@@ -4,7 +4,7 @@
 **Repository Baseline:** `main` at `e212215` (`VERSION`: `1.5.2`, tag: `v1.5.2` — **RELEASED / PUBLISHED**)  
 **Target Milestone:** **`M7` (`v1.6.0`)** — Post-Release Hardening, Egress Proxy Reliability, Supply-Chain & DX  
 **Target Platforms:** Windows 10/11 + Linux (X11, Wayland, Headless)  
-**Document Status:** **IMPLEMENTED & LOCALLY INTEGRATED ON `main`** (Packages 1–7 + 2 Post-Audit Fixes Complete; Hosted CI & `v1.6.0` Release Publication Pending)
+**Document Status:** **RELEASED — `v1.6.0`** (Packages 1–7 + 2 Post-Audit Fixes Complete; Locally Integrated; Hosted CI `8/8` & Release Assets `10/10` Green; Tag `v1.6.0` & GitHub Release Published and Verified `2026-12-08T12:06:20Z`; Production Deployment & Worktree Cleanup Pending Separate Approval)
 
 > **Architectural Invariant:** **Gemini Web remains the AI brain. Gemini PC Agent remains the local execution, security, and orchestration layer.**  
 > No package in this plan migrates primary AI interaction away from Gemini Web Custom MCP, introduces breaking changes to `config.json` v2 schema, or weakens Phase 0 security invariants.
