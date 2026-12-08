@@ -16,7 +16,7 @@
   "tunnel": {
     "mode": "tailscale",
     "target_port": 8767,
-    "expose": "public",
+    "expose": "private",
     "https_port": 443,
     "force_overwrite": false
   },
@@ -33,7 +33,7 @@
     "totp": false
   },
   "security": {
-    "default_policy": "allow",
+    "default_policy": "deny",
     "tool_policy": {},
     "path_allowlist": [],
     "path_denylist": [
@@ -57,12 +57,12 @@
       "per_hour": 300,
       "per_day": 2000
     },
-    "require_approval": false,
-    "approval_timeout_seconds": 300,
+    "require_approval": true,
+    "approval_timeout_seconds": 8,
     "undo_enabled": true,
     "undo_max_snapshots": 20,
     "access_scope": {
-      "mode": "full",
+      "mode": "project",
       "allowed_projects": [],
       "allowed_apps": [],
       "restrict_global_gui": true

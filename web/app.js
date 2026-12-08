@@ -953,10 +953,21 @@
     }
   }
 
+  function updateWorkspaceOnboardingBanner(cfg) {
+    const banner = $("workspaceOnboardingBanner");
+    if (!banner) return;
+    const scope = (cfg && cfg.security && cfg.security.access_scope) || {};
+    const mode = scope.mode || "project";
+    const projects = Array.isArray(scope.allowed_projects) ? scope.allowed_projects : [];
+    const needsWorkspace = (mode === "project" || mode === "combined") && projects.length === 0;
+    banner.classList.toggle("hidden", !needsWorkspace);
+  }
+
   async function loadConfig() {
     const r = await api("/api/config");
     const cfg = await r.json();
     state.config = cfg;
+    updateWorkspaceOnboardingBanner(cfg);
     const form = $("settingsForm");
     form.querySelectorAll("[name]").forEach((el) => {
       const v = getByPath(cfg, el.name);
@@ -969,6 +980,7 @@
     ev.preventDefault();
     const form = $("settingsForm");
     const prevOverwrite = Boolean(getByPath(state.config || {}, "tunnel.force_overwrite"));
+    const prevExpose = String(getByPath(state.config || {}, "tunnel.expose") || "private");
     const payload = structuredClone(state.config || {});
     form.querySelectorAll("[name]").forEach((el) => {
       let val;
@@ -977,6 +989,19 @@
       else val = el.value;
       setByPath(payload, el.name, val);
     });
+    const nextExpose = String(getByPath(payload, "tunnel.expose") || "private");
+    if (prevExpose !== "public" && nextExpose === "public") {
+      const targetPort = getByPath(payload, "tunnel.target_port") || 8767;
+      const httpsPort = getByPath(payload, "tunnel.https_port") || 443;
+      const ok = confirm(
+        `Enable Public Tailscale Funnel?\n\n` +
+        `• Service exposed: Local MCP Server (127.0.0.1:${targetPort}) via HTTPS port ${httpsPort}\n` +
+        `• Risk: Anyone outside your tailnet who reaches this public URL can attempt requests (bearer-token gated).\n` +
+        `• How to disable: Switch Tunnel Expose back to 'private' in Settings or run 'tailscale funnel --https=${httpsPort} off'.\n\n` +
+        `Proceed with public exposure?`
+      );
+      if (!ok) return;
+    }
     const nextOverwrite = Boolean(getByPath(payload, "tunnel.force_overwrite"));
     if (!prevOverwrite && nextOverwrite) {
       if (!confirm("Enable force_overwrite? This allows replacing another service's Tailscale mapping on the selected HTTPS port (foreign private Serve mappings remain protected).")) {
@@ -1788,6 +1813,7 @@
     if (!r.ok) showToast(`Failed to save scope: ${d.error || r.status}`);
     else {
       state.config = d.config;
+      updateWorkspaceOnboardingBanner(d.config);
       showToast(`Access scope '${mode.toUpperCase()}' active (hot-reload).`);
     }
   });
@@ -2127,12 +2153,22 @@
     switchTab(savedTab);
   }
 
+  if ($("btnOpenWorkspaceScope")) {
+    $("btnOpenWorkspaceScope").addEventListener("click", () => switchTab("security", "profiles"));
+  }
+
   async function bootAuthenticated() {
     showApp();
     startSSE();
     restoreSavedRoute();
     checkForUpdates(false).catch(() => {});
     checkMigrationStatus().catch(() => {});
+    api("/api/config").then((r) => (r.ok ? r.json() : null)).then((cfg) => {
+      if (cfg) {
+        state.config = cfg;
+        updateWorkspaceOnboardingBanner(cfg);
+      }
+    }).catch(() => {});
     const r = await api("/api/logs/audit?limit=15");
     const data = await r.json();
     $("liveLogBox").innerHTML = "";

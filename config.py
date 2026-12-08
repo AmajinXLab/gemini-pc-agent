@@ -62,7 +62,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "tunnel": {
         "mode": "tailscale",  # tailscale | cloudflare | none
         "target_port": 8767,
-        "expose": "public",  # public (Funnel) | private (Tailscale Serve)
+        "expose": "private",  # public (Funnel, explicit opt-in) | private (Tailscale Serve)
         "https_port": 443,  # 443 | 8443 | 10000
         "force_overwrite": False,  # never overwrite conflicting Tailscale mappings without opt-in
     },
