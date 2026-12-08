@@ -258,7 +258,10 @@
       </div>
 
       <div id="migrationBanner" class="banner hidden" role="alert">
-        <span id="migrationBannerText">Config v1 -&gt; v2 migration is pending. Tools are fail-closed until you choose Accept v2 Migration or Keep v1 Config.</span>
+        <div style="flex:1; min-width:260px">
+          <div id="migrationBannerText">Config v1 -&gt; v2 migration is pending. Tools are fail-closed until you choose Accept v2 Migration or Keep v1 Config.</div>
+          <div id="migrationPreviewBox" class="muted" style="margin-top:8px; font-size:0.8rem"></div>
+        </div>
         <div class="controls">
           <button type="button" id="btnMigrationAccept" class="btn primary">Accept v2 Migration</button>
           <button type="button" id="btnMigrationDecline" class="btn ghost">Keep v1 Config</button>

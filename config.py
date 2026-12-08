@@ -14,8 +14,10 @@ Single source of truth: ``config.json`` in the project root.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -602,3 +604,111 @@ def get_node_name(config_data: dict[str, Any] | None = None) -> str:
         if clean:
             return clean
     return pos.default_server_name()
+
+
+_SENSITIVE_KEY_RE = re.compile(
+    r"(token|secret|password|passwd|api_?key|hmac|private_?key|credential|auth_key|bearer)",
+    re.IGNORECASE,
+)
+_SENSITIVE_VAL_RE = re.compile(
+    r"(TEST_[A-Z_]*CANARY[^\s\"']*|ghp_[A-Za-z0-9]{10,}|sk-[A-Za-z0-9]{10,}|token=[^&\s]+)",
+    re.IGNORECASE,
+)
+
+
+def _is_sensitive_key(key_path: str) -> bool:
+    return bool(_SENSITIVE_KEY_RE.search(key_path or ""))
+
+
+def _redact_preview_value(key_path: str, val: Any) -> Any:
+    if _is_sensitive_key(key_path):
+        return "[REDACTED]"
+    if isinstance(val, dict):
+        return {k: _redact_preview_value(f"{key_path}.{k}" if key_path else str(k), v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_redact_preview_value(key_path, item) for item in val]
+    if isinstance(val, str):
+        return _SENSITIVE_VAL_RE.sub("[REDACTED]", val)
+    return val
+
+
+def _flatten_config(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in d.items():
+        if str(k).startswith("_migration"):
+            continue
+        p = f"{prefix}.{k}" if prefix else str(k)
+        if isinstance(v, dict):
+            out.update(_flatten_config(v, p))
+        else:
+            out[p] = v
+    return out
+
+
+def get_migration_preview(path: Path | None = None) -> dict[str, Any]:
+    """Generate a redacted, fingerprint-pinned preview of v1->v2 migration without mutating disk."""
+    target = path if path is not None else CONFIG_FILE
+    raw: dict[str, Any] = {}
+    if target.exists():
+        raw = json.loads(target.read_text(encoding="utf-8-sig"))
+    original_v1 = raw.get("_migration_original_v1") if isinstance(raw.get("_migration_original_v1"), dict) else raw
+    clean_orig = {k: v for k, v in original_v1.items() if not str(k).startswith("_migration")}
+    fp_payload = json.dumps(clean_orig, sort_keys=True, ensure_ascii=False)
+    source_fingerprint = hashlib.sha256(fp_payload.encode("utf-8")).hexdigest()[:16]
+
+    migrated, report = _migrate_v1_to_v2(original_v1, source_path=target, create_backup=False)
+    before_flat = _flatten_config(clean_orig)
+    after_flat = _flatten_config(migrated)
+
+    changed: list[dict[str, Any]] = []
+    preserved: list[dict[str, Any]] = []
+    added: list[dict[str, Any]] = []
+    removed: list[str] = list(report.get("removed_derived") or [])
+
+    for k in sorted(after_flat.keys()):
+        if k not in before_flat:
+            added.append({"field": k, "value": _redact_preview_value(k, after_flat[k])})
+        elif before_flat[k] != after_flat[k]:
+            if _is_sensitive_key(k):
+                changed.append({"field": k, "old": "[REDACTED]", "new": "[REDACTED]"})
+            else:
+                changed.append({
+                    "field": k,
+                    "old": _redact_preview_value(k, before_flat[k]),
+                    "new": _redact_preview_value(k, after_flat[k]),
+                })
+        else:
+            status = "Preserved (redacted)" if _is_sensitive_key(k) else "Preserved"
+            preserved.append({"field": k, "status": status})
+
+    for k in sorted(before_flat.keys()):
+        if k not in after_flat and k not in removed:
+            removed.append(k)
+
+    security_impact: list[str] = []
+    for item in changed:
+        f = item["field"]
+        if f == "security.default_policy":
+            security_impact.append(f"Default tool policy changes from '{item['old']}' to '{item['new']}' (fail-closed).")
+        elif f == "security.require_approval":
+            security_impact.append(f"Mutating tool approval changes from {item['old']} to {item['new']}.")
+        elif f == "security.access_scope.mode":
+            security_impact.append(f"Access Scope changes from '{item['old']}' to '{item['new']}'.")
+        elif f == "security.access_scope.allowed_projects":
+            security_impact.append("Approved project folders reset to [] until configured.")
+        elif f == "security.access_scope.restrict_global_gui":
+            security_impact.append(f"Global GUI restriction changes to {item['new']}.")
+        elif f == "tunnel.expose":
+            security_impact.append(f"Tunnel exposure changes from '{item['old']}' to '{item['new']}'.")
+
+    return {
+        "from_version": int(original_v1.get("version", 1)),
+        "to_version": SCHEMA_VERSION,
+        "source_fingerprint": source_fingerprint,
+        "changed": changed,
+        "preserved": preserved,
+        "added": added,
+        "removed": removed,
+        "security_impact": security_impact,
+        "backup_info": f"Pre-migration backup will be written alongside {target.name} (config.json.backup_v1_<timestamp>).",
+    }

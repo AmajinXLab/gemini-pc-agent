@@ -680,16 +680,18 @@ async def api_config_reset(request: Request) -> JSONResponse:
 
 
 async def api_migration_status(request: Request) -> JSONResponse:
-    """Get migration status and pending report."""
+    """Get migration status, pending report, and redacted field preview."""
     err = _require_auth(request)
     if err:
         return err
     c = cfg.load(force=True)
-    migration_pending = c.get("_migration_pending", False)
+    migration_pending = bool(c.get("_migration_pending", False))
     report = cfg.get_migration_report()
+    preview = cfg.get_migration_preview() if migration_pending else None
     return JSONResponse({
         "migration_pending": migration_pending,
         "report": report,
+        "preview": preview,
     })
 
 
@@ -709,6 +711,18 @@ async def api_migration_consent(request: Request) -> JSONResponse:
     c = cfg.load(force=True)
     if not c.get("_migration_pending", False):
         return JSONResponse({"error": "no pending migration"}, status_code=400)
+
+    expected_fp = str(body.get("preview_fingerprint") or "").strip()
+    if expected_fp:
+        cur_fp = cfg.get_migration_preview().get("source_fingerprint", "")
+        if cur_fp and expected_fp != cur_fp:
+            return JSONResponse(
+                {
+                    "error": "stale_preview",
+                    "message": "Config changed since preview was generated. Refresh preview and try again.",
+                },
+                status_code=409,
+            )
 
     if action == "decline":
         # User declined - set declined flag, remove pending flag, keep v1 config

@@ -13,7 +13,7 @@ Gemini Web (gemini.google.com)                 Your Browser (localhost ONLY)
 Tailscale Funnel / Serve (or Cloudflare)       Local Admin Dashboard (admin.py)
         │  → http://127.0.0.1:8767                     │  (admin-token.txt + CSRF + TOTP)
         ▼                                              │
-WindowsPCAgent (server.py — 61 MCP tools) ◄── config.json ──► watchdog.py
+WindowsPCAgent (server.py — 62 MCP tools on Windows / 60 on Linux) ◄── config.json ──► watchdog.py
         │                                                       (auto-restart + scheduler)
         ▼
 Windows 10/11 or Linux Desktop/Headless + External MCP Hub (mcp_servers.json)
@@ -23,10 +23,10 @@ Windows 10/11 or Linux Desktop/Headless + External MCP Hub (mcp_servers.json)
 
 ## Key Features
 
-- **61 Built-in MCP Tools + 4 Resources + 3 Prompts**:
+- **62 Built-in MCP Tools (Windows) / 60 (Linux) + 4 Resources + 3 Prompts** *(inspect live via `GET /health` or `--doctor`)*:
   - **Shell & Background Jobs**: `run_command` (PowerShell/cmd on Windows; bash/sh on Linux), `start_job`, `get_job_output`, `list_jobs`, `stop_job`
-  - **Files & Images**: `read_file` (line ranges + mtime cache), `edit_file` (partial patch), `write_file`, `read_image`, `list_directory`, `search_files`, `delete_path`, `move_path`
-  - **Screen & UI Automation**: `take_screenshot` (multi-monitor, region, window, coordinate grid overlay, JPEG/resize), `get_screen_info`, `inspect_ui` *(Windows-only)*, `click_element` *(Windows-only)*
+  - **Files & Images**: `read_file` (line ranges + mtime cache), `edit_file` (partial patch), `write_file`, `write_template_file`, `read_image`, `list_directory`, `search_files`, `delete_path`, `move_path`
+  - **Screen & UI Automation**: `take_screenshot` (multi-monitor, region, window, coordinate grid overlay, JPEG/resize), `get_screen_info`, `inspect_ui` *(Windows-only UIA)*, `click_element` *(Windows-only UIA)*
   - **Mouse, Keyboard & Window Control**: `mouse_*`, `type_text`, `press_key`, `clipboard`, `clipboard_history`, `clipboard_image`, `list_windows`, `focus_window`, `close_window`, `wait_for_window`, `sleep_seconds`, `resize_move_window`, `set_window_state`
   - **Browser Automation (Playwright)**: `browser_open`, `browser_click`, `browser_type`, `browser_read`, `browser_screenshot`, `browser_close`
   - **Git & System Power**: `git_status`, `git_diff`, `git_branch`, `git_commit`, `get_system_info`, `list_processes`, `kill_process`, `open_application`, `prevent_sleep`, `get_battery_info`, `set_volume`, `lock_screen`
@@ -202,7 +202,7 @@ chmod +x setup.sh start.sh new-token.sh
 
 All CI and release builds share the same reusable quality gate ([`.github/workflows/security-gate.yml`](.github/workflows/security-gate.yml)) across **Windows** and **Ubuntu** (`Python 3.11 – 3.13`), plus **Browser SSRF** runtime tests (`Python 3.12` + Playwright Chromium):
 
-- **Core, M7 & Security Suites (Cross-Platform)**: `test_release_gate.py`, `test_platform_os.py`, `test_tailscale_isolation.py`, `test_process_supervisor.py`, `test_file_writing_compat.py`, `test_linux_parity.py`, `test_doctor.py`, `test_restart_resilience.py`, `test_package1_fresh_install.py`, `test_egress_proxy_http.py`, `test_egress_proxy_resource.py`, `test_phase0_security.py`, `test_phase8_context.py`, `test_symlink_junction_containment.py`, `test_dns_rebinding.py`, and isolated legacy integration suites (`test_auth.py` – `test_phase7.py`).
+- **Core, M7 & Security Suites (Cross-Platform)**: `test_release_gate.py`, `test_platform_os.py`, `test_tailscale_isolation.py`, `test_process_supervisor.py`, `test_file_writing_compat.py`, `test_linux_parity.py`, `test_doctor.py`, `test_restart_resilience.py`, `test_package1_fresh_install.py`, `test_egress_proxy_http.py`, `test_egress_proxy_resource.py`, `test_installer_integrity.py`, `test_migration_preview.py`, `test_phase0_security.py`, `test_phase8_context.py`, `test_symlink_junction_containment.py`, `test_dns_rebinding.py`, and isolated legacy integration suites (`test_auth.py` – `test_phase7.py`).
 - **Platform-Specific Checks**: `bash -n *.sh` + POSIX guardrails run on **Linux**; PowerShell AST syntax checks (`*.ps1`) run on **Windows**.
 - **Browser Runtime Suite (Requires Chromium)**: `pytest tests/test_browser_ssrf_runtime.py -v` after `playwright install chromium`.
 - **Release Gate**: `.github/workflows/release.yml` resolves the exact tag `commit_sha`, runs `security-gate.yml` against that SHA, and publishes assets only after all mandatory gates pass.

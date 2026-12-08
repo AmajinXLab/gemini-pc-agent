@@ -2086,6 +2086,35 @@
     });
   }
 
+  function renderMigrationPreview(preview) {
+    const box = $("migrationPreviewBox");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!preview) return;
+    const summary = document.createElement("div");
+    summary.textContent = `v${preview.from_version} -> v${preview.to_version} | Changed: ${(preview.changed || []).length} | Added: ${(preview.added || []).length} | Preserved: ${(preview.preserved || []).length}`;
+    box.appendChild(summary);
+    if (Array.isArray(preview.security_impact) && preview.security_impact.length) {
+      const sec = document.createElement("div");
+      sec.style.marginTop = "4px";
+      sec.textContent = `[SECURITY] ${preview.security_impact.join(" ")}`;
+      box.appendChild(sec);
+    }
+    if (Array.isArray(preview.changed) && preview.changed.length) {
+      const ch = document.createElement("div");
+      ch.style.marginTop = "4px";
+      const items = preview.changed.slice(0, 6).map((c) => `${c.field}: ${JSON.stringify(c.old)} -> ${JSON.stringify(c.new)}`);
+      ch.textContent = `Changes: ${items.join("; ")}`;
+      box.appendChild(ch);
+    }
+    if (preview.backup_info) {
+      const bk = document.createElement("div");
+      bk.style.marginTop = "4px";
+      bk.textContent = preview.backup_info;
+      box.appendChild(bk);
+    }
+  }
+
   async function checkMigrationStatus() {
     try {
       const r = await api("/api/config/migration/status");
@@ -2094,8 +2123,12 @@
       const banner = $("migrationBanner");
       if (!banner) return;
       if (d.migration_pending) {
+        banner.dataset.fingerprint = (d.preview && d.preview.source_fingerprint) || "";
+        renderMigrationPreview(d.preview || null);
         banner.classList.remove("hidden");
       } else {
+        banner.dataset.fingerprint = "";
+        renderMigrationPreview(null);
         banner.classList.add("hidden");
       }
     } catch {}
@@ -2103,14 +2136,20 @@
 
   async function submitMigrationDecision(action) {
     try {
+      const banner = $("migrationBanner");
+      const preview_fingerprint = (banner && banner.dataset.fingerprint) || "";
       const r = await api("/api/config/migration/consent", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, preview_fingerprint }),
       });
       const d = await r.json().catch(() => ({}));
+      if (r.status === 409 && d.error === "stale_preview") {
+        showToast(d.message || "Preview expired. Refreshing...", "warn");
+        await checkMigrationStatus();
+        return;
+      }
       if (r.ok && d.ok) {
-        const banner = $("migrationBanner");
         if (banner) banner.classList.add("hidden");
         showToast(d.message || "Config updated.", "ok");
         if (typeof refreshStatus === "function") refreshStatus().catch(() => {});
