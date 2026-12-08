@@ -21,6 +21,7 @@ ADMIN_PORT=""
 ADMIN_ENABLED=""
 ACTION="start"
 DOCTOR_JSON=0
+BUNDLE_OUTPUT=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -52,6 +53,14 @@ while [[ $# -gt 0 ]]; do
       ACTION="doctor"
       shift
       ;;
+    --bundle)
+      ACTION="bundle"
+      shift
+      ;;
+    --output)
+      BUNDLE_OUTPUT="${2:-}"
+      shift 2
+      ;;
     --json)
       DOCTOR_JSON=1
       shift
@@ -61,7 +70,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: ./start.sh [--mode tailscale|cloudflare|none] [--expose public|private] [--port 8767] [--https-port 443|8443|10000] [--admin-port 8768] [--status] [--doctor [--json]] [--stop]"
+      echo "Usage: ./start.sh [--mode tailscale|cloudflare|none] [--expose public|private] [--port 8767] [--https-port 443|8443|10000] [--admin-port 8768] [--status] [--doctor [--json]] [--bundle [--output path]] [--stop]"
       exit 0
       ;;
     *)
@@ -79,6 +88,19 @@ if [[ "$ACTION" == "doctor" ]]; then
   DOC_ARGS=("$ROOT/doctor.py" "--base-dir" "$ROOT")
   if [[ "$DOCTOR_JSON" -eq 1 ]]; then
     DOC_ARGS+=("--json")
+  fi
+  "$VENV_PY" "${DOC_ARGS[@]}"
+  exit $?
+fi
+
+if [[ "$ACTION" == "bundle" ]]; then
+  if [[ -z "$VENV_PY" ]]; then
+    echo "ERROR: Python interpreter not found (.venv/bin/python or python3)." >&2
+    exit 1
+  fi
+  DOC_ARGS=("$ROOT/doctor.py" "--base-dir" "$ROOT" "--bundle")
+  if [[ -n "$BUNDLE_OUTPUT" ]]; then
+    DOC_ARGS+=("--output" "$BUNDLE_OUTPUT")
   fi
   "$VENV_PY" "${DOC_ARGS[@]}"
   exit $?

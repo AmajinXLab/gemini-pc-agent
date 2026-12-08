@@ -6,6 +6,7 @@
 #     powershell -ExecutionPolicy Bypass -File start.ps1 -Stop
 #     powershell -ExecutionPolicy Bypass -File start.ps1 -Status
 #     powershell -ExecutionPolicy Bypass -File start.ps1 -Doctor [-Json]
+#     powershell -ExecutionPolicy Bypass -File start.ps1 -Bundle [-Output path]
 #     powershell -ExecutionPolicy Bypass -File start.ps1 -Mode tailscale
 #     powershell -ExecutionPolicy Bypass -File start.ps1 -Mode cloudflare
 #     powershell -ExecutionPolicy Bypass -File start.ps1 -Port 8790
@@ -24,6 +25,8 @@ param(
     [switch]$Status,
     [switch]$Doctor,
     [switch]$Json,
+    [switch]$Bundle,
+    [string]$Output = "",
     [ValidateSet("tailscale", "cloudflare", "none")]
     [string]$Mode = "tailscale",
     [int]$Port = 8767,
@@ -47,6 +50,17 @@ if ($Doctor) {
     }
     $docArgs = @((Join-Path $Root "doctor.py"), "--base-dir", $Root)
     if ($Json) { $docArgs += "--json" }
+    & $PythonExe @docArgs
+    exit $LASTEXITCODE
+}
+
+if ($Bundle) {
+    if (-not $PythonExe -or -not (Test-Path $PythonExe)) {
+        Write-Error "Python interpreter not found (.venv\Scripts\python.exe or system python)."
+        exit 1
+    }
+    $docArgs = @((Join-Path $Root "doctor.py"), "--base-dir", $Root, "--bundle")
+    if ($Output) { $docArgs += @("--output", $Output) }
     & $PythonExe @docArgs
     exit $LASTEXITCODE
 }
