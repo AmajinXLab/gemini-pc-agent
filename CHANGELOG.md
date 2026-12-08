@@ -1,5 +1,23 @@
 # Changelog — Gemini PC Agent
 
+## [1.6.0] — Unreleased (Pending Hosted CI & Tag)
+
+### Security Defaults & Onboarding (`M7` / Package 1)
+- `config.py`, `config.example.json`, `profiles.py`, `setup.ps1`, `setup.sh`, `web/index.html`, `web/app.js`: aligned fresh-install defaults and the `safe_coding` profile with least-privilege (`default_policy="deny"`, `require_approval=true`, `access_scope.mode="project"`, `allowed_projects=[]`, `tunnel.expose="private"`), added workspace onboarding guidance, and gated public Tailscale Funnel exposure on explicit opt-in consent while preserving existing user configs and tokens.
+
+### Egress Proxy Reliability & Overload Protection (`M7` / Packages 2–3 + Post-Audit Fixes)
+- `tools/egress_proxy.py`: fixed HTTP request-body framing across single-send, fragmented, and large payloads, enforced strict `Content-Length` / duplicate `Content-Length` / `Transfer-Encoding: chunked` (`400`/`501`) validation, and prevented forwarding of truncated client-disconnected bodies.
+- `tools/egress_proxy.py`: added pre-thread `BoundedSemaphore(_MAX_CONNECTIONS=64)` admission control (`503 Service Unavailable`) and separate `time.monotonic()` idle deadlines across HTTP (`30s`), HTTPS `CONNECT` (`120s`), and WebSocket (`300s`) tunnels.
+- `tools/egress_proxy.py`: added clean `SHUT_WR` half-close and bounded monotonic overload drain (`_OVERLOAD_DRAIN_DEADLINE=0.04s`, `_OVERLOAD_DRAIN_MAX_BYTES=65536`) in `_send_overload_503()` to prevent Windows Winsock RST (`WinError 10053`) without allowing slow-drip clients to block the accept loop.
+
+### CI Matrix, Release Gate & Installer Supply Chain (`M7` / Packages 4–5)
+- `.github/workflows/security-gate.yml`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `README.md`: extracted a shared reusable security-gate workflow run across Windows and Linux at the exact commit SHA and synchronized `README.md` Python version claims (`3.11 – 3.13`) with tested CI coverage.
+- `.github/workflows/release.yml`, `install.ps1`, `install.sh`, `README.md`: pinned installers (`install.ps1`, `install.sh`, `install-windows.bat`) to stable release tags (removing mutable `main` fallbacks), added `SHA256SUMS.txt` generation and fail-closed verification before extraction, and added backup/preservation for existing user configs and tokens.
+
+### Documentation, Migration Preview & Diagnostics (`M7` / Packages 6–7)
+- `README.md`, `config.py`, `admin.py`, `web/index.html`, `web/app.js`: synchronized built-in MCP tool inventory (`62` Windows / `60` Linux), documented `write_template_file` and Windows-only UIA tools (`inspect_ui`, `click_element`), and added redacted v1-to-v2 Migration Preview with `409 stale_preview` fingerprint enforcement.
+- `doctor.py`, `start.ps1`, `start.sh`, `.github/ISSUE_TEMPLATE/`: added strictly allowlisted, secret-redacted local diagnostic bundle generation (`doctor.py --bundle`, `start.ps1 -Bundle`, `start.sh --bundle`) with user-review prompt and added `bug_report.yml` / `mcp_disconnect.yml` GitHub Issue Forms.
+
 ## [1.5.2] — 2026-12-07
 
 ### Bug Fixes

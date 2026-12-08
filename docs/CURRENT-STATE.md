@@ -1,22 +1,17 @@
 # Current State — Gemini PC Agent
 
-- **Last Updated:** 2026-12-06
-- **Active Worktree & Branch:** `D:\jalal\Gemini-PC-Agent-wt-phase1` on `phase1-security-hardening`
-- **Production / Release Baseline:** `D:\jalal\Gemini-PC-Agent` on `main` (`048b0bb`, `VERSION`: `1.4.1`, tag `v1.4.1`) — **untouched**
-- **Active Milestone:** **`G7` Stable Release (`v1.5.0`)** — `M0`–`M6` + `M-INV` Point 1 merged, verified on `ubuntu-latest` + `windows-latest` CI, and released as `v1.5.0`
-- **Gates Passed:** `G0`, `G1`, `G3`, `G4`, `G6`, **`G7` (`v1.5.0`)**
-- **Revision Queue Summary:** `0 Queued`, `0 Planned`, `0 Done` (see `docs/REVISIONS.md`)
-- **Latest Verification Status (Windows `.venv`, executed 2026-12-06 in `wt-phase1` after final `M-INV` edits):**
-  - PowerShell AST syntax check across all 6 `*.ps1` scripts: **0 parse errors** (`ALL_PS1_AST_0_ERRORS`)
-  - `release_gate.py`: **PASS** (`config_example_schema`, `shell_scripts_lf` 5/5 LF, `python_ast_hygiene` 51/51 files, `release_workflow_policy`, `version_and_tag` `1.4.1`)
-  - `py_compile` (51 files: root + `tools/*.py` + `tests/*.py`): **51/51 PASS** (`exit 0`)
-  - Core & Hardening isolated suites (13/13 PASS, `exit 0`):
-    - `tests/test_restart_resilience.py` (`FAILS=0`), `tests/test_release_gate.py` (`FAILS=0`), `tests/test_doctor.py` (`FAILS=0`), `tests/test_linux_parity.py` (`FAILS=0`), `tests/test_platform_os.py` (`Failures: 0`), `tests/test_file_writing_compat.py` (`FAILS=0`), `tests/test_tailscale_isolation.py` (`43/43`), `tests/test_process_supervisor.py` (`23/23`), `tests/test_phase0_security.py` (`FAILS=0`), `tests/test_phase8_context.py` (`FAILS=0`), `tests/test_symlink_junction_containment.py` (`14/14`), `tests/test_dns_rebinding.py` (`27/27`), `pytest tests/test_browser_ssrf_runtime.py -v` (`38 passed in 39.55s`)
-  - Newly isolated legacy integration suites (9/9 PASS, `exit 0`, zero production delta):
-    - `tests/test_auth.py` (`Failures: 0`), `tests/test_tools.py` (`11/11, Failures: 0`), `tests/test_guardrails.py` (`Failures=0`), `tests/test_phase3.py` (`Failures=0`), `tests/test_phase4.py` (`Failures=0`), `tests/test_phase5.py` (`Failures=0`), `tests/test_phase6a.py` (`Failures=0`), `tests/test_phase6b.py` (`Failures=0`), `tests/test_phase7.py` (`FAILS=0`)
-  - *Scope note:* Linux runtime CI execution (`ubuntu-latest` `bash -n *.sh`, POSIX tests, `release.yml` workflow execution) awaits GitHub Actions trigger after merge/push (`G7`).
-- **Active Blockers:**
-  - `INC-008` live Gemini Web trace reproduction (non-production isolated funnel port): optional, `USER APPROVAL REQUIRED` (`NO MCP RESTART`).
-  - Merge / Release (`T-005`, `T-022`): intentionally **deferred** under `ADR-002` (Option B) awaiting explicit user approval to merge `phase1-security-hardening` into `main`, bump `VERSION`, push, and tag.
+- **Last Updated:** 2026-12-08
+- **Active Workspace & Branch:** `D:\jalal\Gemini-PC-Agent` on `main` (locally integrated M7 `P1`–`P7` + 2 post-audit fixes at `fce9861`, prepared `VERSION`: `1.6.0` — **local release prep complete; hosted CI, tag `v1.6.0`, and GitHub Release pending**)
+- **Linux Production Node:** `linux-jalaludinamd` (`~/gemini-pc-agent`) synced on `main` (`e212215` / `1.5.2`), running `v1.5.0` MCP/Admin processes (`tools_visible=60`, `stateless_http=true`) + updated `v1.5.1`/`v1.5.2` static dashboard & files
+- **Completed Milestones:** `M0`–`M6`, `M-INV` (`v1.5.0`), Batch `B-001` (`v1.5.1`), Batch `B-002` (`v1.5.2`), **`M7` (`P1`–`P7` + 2 post-audit fixes, locally integrated for `v1.6.0`)**
+- **Next Active Milestone:** **`v1.6.0` Hosted CI & Release Publication** — push `main`, verify hosted GitHub Actions (`ci.yml` / `security-gate.yml`), then create/push tag `v1.6.0` (documented in [docs/IMPROVEMENT_PLAN_V1_6.md](IMPROVEMENT_PLAN_V1_6.md), `T-024`–`T-030` in `docs/TASKS.md`)
+- **Revision Queue Summary:** `0 Queued`, `0 Planned`, `4 Done` (`REV-001`–`REV-004`, see [docs/REVISIONS.md](REVISIONS.md))
+- **Latest Verification Status (`v1.5.2` / `e212215`):**
+  - `release_gate.py --tag v1.5.2`: **PASS** (including `config.example.json` `"version": 2` schema enforcement)
+  - `tests/test_release_gate.py`: **FAILS=0**
+  - `tests/test_phase0_security.py`: **FAILS=0**
+  - `tests/test_auth.py`: **Failures: 0**
+  - GitHub Actions `Release Assets` (`v1.5.2`): **PASS** (`install-linux.sh`, `install-windows.bat`, `install-windows.ps1` attached)
+- **Active Blockers:** None.
 - **Pending User Decisions:**
-  - Optional: deploy `v1.5.0` cleanly onto Linux node (`<linux-deploy-dir>`) from GitHub Releases and verify `./start.sh --doctor` / `./start.sh --status`.
+  - Approve pushing `main` (`v1.6.0` prep) to GitHub to run hosted CI (`ci.yml` / `security-gate.yml`) before creating tag `v1.6.0`.
