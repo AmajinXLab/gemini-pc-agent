@@ -569,6 +569,17 @@ class ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         try:
             request.settimeout(_OVERLOAD_WRITE_TIMEOUT)
             request.sendall(resp)
+            # Half-close write side first so the client receives the full 503 + FIN,
+            # then drain unread request bytes to avoid Windows Winsock RST (WinError 10053)
+            # when closing a socket with pending data in the receive buffer.
+            request.shutdown(socket.SHUT_WR)
+            request.settimeout(0.05)
+            drained = 0
+            while drained < 8192:
+                chunk = request.recv(4096)
+                if not chunk:
+                    break
+                drained += len(chunk)
         except OSError:
             pass
 
