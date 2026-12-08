@@ -90,6 +90,8 @@ _CONNECT_IDLE_TIMEOUT = 120.0
 _WEBSOCKET_IDLE_TIMEOUT = 300.0
 _POLL_INTERVAL = 0.5
 _OVERLOAD_WRITE_TIMEOUT = 0.5
+_OVERLOAD_DRAIN_DEADLINE = 0.04
+_OVERLOAD_DRAIN_MAX_BYTES = 65536
 
 
 def _is_private_ip_obj(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -570,13 +572,18 @@ class ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
             request.settimeout(_OVERLOAD_WRITE_TIMEOUT)
             request.sendall(resp)
             # Half-close write side first so the client receives the full 503 + FIN,
-            # then drain unread request bytes to avoid Windows Winsock RST (WinError 10053)
-            # when closing a socket with pending data in the receive buffer.
+            # then drain unread request bytes within a strict total monotonic deadline
+            # & byte cap so slow-drip clients cannot hold the accept loop while normal
+            # loopback clients complete FIN cleanly without Windows Winsock RST.
             request.shutdown(socket.SHUT_WR)
-            request.settimeout(0.05)
+            deadline = time.monotonic() + _OVERLOAD_DRAIN_DEADLINE
             drained = 0
-            while drained < 8192:
-                chunk = request.recv(4096)
+            while drained < _OVERLOAD_DRAIN_MAX_BYTES:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                request.settimeout(remaining)
+                chunk = request.recv(65536)
                 if not chunk:
                     break
                 drained += len(chunk)

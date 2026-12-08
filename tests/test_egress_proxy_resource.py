@@ -251,9 +251,67 @@ def main() -> int:
                     r4 = _recv_all(s4, timeout=1.5)
                 _check("R2.2: 4th CONNECT request rejected with 503", b"503 Service Unavailable" in r4, f"resp={r4[:80]!r}")
 
-                # Release 1 slot -> new request succeeds
-                held.pop().close()
-                time.sleep(0.15)
+                # R2.6: Large overload request (> 8192 bytes, 24664B) receives full 503 cleanly
+                big_overload_req = (
+                    f"POST http://sentinel.local:{http_ok_port}/ HTTP/1.1\r\n"
+                    f"Host: sentinel.local\r\n"
+                    f"Content-Length: 24576\r\n\r\n"
+                ).encode("ascii") + (b"A" * 24576)
+                with socket.create_connection(("127.0.0.1", p_port), timeout=2.0) as s_big:
+                    s_big.sendall(big_overload_req)
+                    r_big = _recv_all(s_big, timeout=1.5)
+                _check(
+                    "R2.6: large overload request (>24KB) receives full 503 without RST",
+                    b"503 Service Unavailable" in r_big and b"Connection: close" in r_big and b"Content-Length: 0" in r_big,
+                    f"len={len(big_overload_req)} resp={r_big[:80]!r}",
+                )
+
+                # R2.5: Slow-drip overload client (<50ms interval) must not block accept loop
+                drip_sock = socket.create_connection(("127.0.0.1", p_port), timeout=2.0)
+                drip_sock.settimeout(2.0)
+
+                def _slow_drip():
+                    try:
+                        drip_sock.sendall(f"GET http://sentinel.local:{http_ok_port}/ HTTP/1.1\r\nHost: sentinel.local\r\n".encode("ascii"))
+                        for _ in range(30):
+                            time.sleep(0.025)
+                            drip_sock.sendall(b"X")
+                    except OSError:
+                        pass
+
+                new_lat = 99.0
+                new_resp = b""
+
+                def _release_and_probe():
+                    nonlocal new_lat, new_resp
+                    time.sleep(0.10)
+                    held.pop().close()
+                    time.sleep(0.05)
+                    t0 = time.monotonic()
+                    with socket.create_connection(("127.0.0.1", p_port), timeout=2.0) as sn:
+                        sn.sendall(f"GET http://sentinel.local:{http_ok_port}/ HTTP/1.1\r\nHost: sentinel.local\r\n\r\n".encode("ascii"))
+                        new_resp = _recv_all(sn, timeout=2.0)
+                    new_lat = time.monotonic() - t0
+
+                td = threading.Thread(target=_slow_drip, daemon=True)
+                tp = threading.Thread(target=_release_and_probe, daemon=True)
+                td.start()
+                tp.start()
+                r_drip = _recv_all(drip_sock, timeout=2.0)
+                td.join(timeout=2.0)
+                tp.join(timeout=3.0)
+                try:
+                    drip_sock.close()
+                except OSError:
+                    pass
+                _check(
+                    "R2.5: slow-drip overload gets 503 & does not block accept loop",
+                    b"503 Service Unavailable" in r_drip and b"200 OK" in new_resp and new_lat < 0.5,
+                    f"new_conn_latency={new_lat:.3f}s",
+                )
+
+                # Release remaining held slot -> new request succeeds (R2.3)
+                time.sleep(0.10)
                 with socket.create_connection(("127.0.0.1", p_port), timeout=2.0) as s5:
                     s5.sendall(f"GET http://sentinel.local:{http_ok_port}/ HTTP/1.1\r\nHost: sentinel.local\r\n\r\n".encode("ascii"))
                     r5 = _recv_all(s5, timeout=2.0)
