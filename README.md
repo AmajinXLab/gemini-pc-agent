@@ -74,11 +74,26 @@ If you want a permanent HTTPS URL that never changes across restarts:
    If Funnel is not enabled on your tailnet yet, Tailscale will print an approval link — open it in your browser and click **Enable Funnel**.
    > Want private tailnet-only access instead of public Funnel? Switch `tunnel.expose` to `"private"` in the Dashboard **Settings** tab (uses `tailscale serve`).
 
-### 2. 1-Line Installer or Manual Setup
-Fastest — install or update with one PowerShell command:
+### 2. Verified Release Installer (Recommended) or Manual Setup
+Install or upgrade from a **tagged stable release** with **SHA-256 verification before execution** (never runs unverified `main` branch scripts):
+
 ```powershell
-irm https://raw.githubusercontent.com/AmajinXLab/gemini-pc-agent/main/install.ps1 | iex
+# 1. Resolve latest stable tag (or pin an explicit tag like $tag = "v1.5.2")
+$tag = (Invoke-RestMethod "https://api.github.com/repos/AmajinXLab/gemini-pc-agent/releases" | Where-Object { -not $_.draft -and -not $_.prerelease } | Select-Object -First 1).tag_name
+$base = "https://github.com/AmajinXLab/gemini-pc-agent/releases/download/$tag"
+$tmp = New-Item -ItemType Directory -Force (Join-Path $env:TEMP ("gpa_" + [Guid]::NewGuid().ToString("N")))
+Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile "$tmp\SHA256SUMS.txt" -UseBasicParsing
+Invoke-WebRequest "$base/install-windows.ps1" -OutFile "$tmp\install-windows.ps1" -UseBasicParsing
+$exp = ((Get-Content "$tmp\SHA256SUMS.txt" | Where-Object { $_ -match 'install-windows\.ps1$' }) -split '\s+')[0].ToLowerInvariant()
+if ((Get-FileHash "$tmp\install-windows.ps1" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $exp) { throw "Checksum mismatch!" }
+powershell -NoProfile -ExecutionPolicy Bypass -File "$tmp\install-windows.ps1" -Tag $tag
 ```
+
+- **Explicit version**: Pass `-Tag v1.5.2` (or set `$env:GPA_TAG = "v1.5.2"`).
+- **Windows Batch Wrapper**: Download `install-windows.bat` from the desired [GitHub Release](https://github.com/AmajinXLab/gemini-pc-agent/releases) — it downloads and verifies `install-windows.ps1` against `SHA256SUMS.txt` from that same release tag before running.
+- **Upgrade safety**: Existing `config.json`, `secret-token.txt`, `admin-token.txt`, `memory.md`, and user data are backed up to `.upgrade_backup_<timestamp>` and never overwritten. Any checksum mismatch or missing entry aborts immediately.
+- **Integrity scope**: `SHA256SUMS.txt` verifies asset integrity within a tagged GitHub Release; independent cryptographic publisher signing (Sigstore/GPG) is deferred.
+
 Or clone and run manually:
 ```powershell
 git clone https://github.com/AmajinXLab/gemini-pc-agent.git
@@ -114,11 +129,19 @@ From here you can toggle **Windows Autostart (ON/OFF)**, set **Access Scope** (`
 
 Works on **Linux Desktop (X11 & Wayland)** and **Headless / VPS servers** using the exact same repository.
 
-### 1. 1-Line Installer or Manual Setup
-Fastest — install or update with one command:
+### 1. Verified Release Installer or Manual Setup
+Install or upgrade from a **tagged stable release** after verifying `SHA256SUMS.txt` (never executes unverified `main` branch scripts):
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/AmajinXLab/gemini-pc-agent/main/install.sh | bash
+TAG="$(python3 -c 'import json,urllib.request; rels=json.loads(urllib.request.urlopen("https://api.github.com/repos/AmajinXLab/gemini-pc-agent/releases").read()); print(next(r["tag_name"] for r in rels if not r.get("draft") and not r.get("prerelease")))')"
+BASE="https://github.com/AmajinXLab/gemini-pc-agent/releases/download/${TAG}"
+TMP="$(mktemp -d)" && curl -fsSL "$BASE/SHA256SUMS.txt" -o "$TMP/SHA256SUMS.txt" && curl -fsSL "$BASE/install-linux.sh" -o "$TMP/install-linux.sh"
+(cd "$TMP" && grep ' install-linux\.sh$' SHA256SUMS.txt | sha256sum -c -) && bash "$TMP/install-linux.sh" --tag "$TAG"
+rm -rf "$TMP"
 ```
+
+Pass `--tag v1.5.2` (or `GPA_TAG=v1.5.2`) to pin a specific version. Existing `config.json`, tokens, and user files are backed up to `.upgrade_backup_<timestamp>` and preserved.
+
 Or clone and run manually:
 ```bash
 git clone https://github.com/AmajinXLab/gemini-pc-agent.git
