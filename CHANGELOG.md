@@ -1,5 +1,11 @@
 # Changelog — Gemini PC Agent
 
+## [1.6.1] — 2026-12-10
+
+### Bug Fixes
+- `watchdog.py`: preserved `GEMINI_AGENT_TOKEN` when spawning/restarting `server.py` on Linux under sanitized `pos.gui_env()` (preventing `/<token>/mcp` HTTP 404 after full restarts while keeping other secrets stripped and leaving `spawn_admin()` sanitized).
+- `tests/test_linux_parity.py`: added isolated regression checks verifying Linux `watchdog.spawn_server()` token forwarding, `os.environ` fallback, and `watchdog.spawn_admin()` secret isolation.
+
 ## [1.6.0] — 2026-12-08
 
 ### Security Defaults & Onboarding (`M7` / Package 1)

@@ -448,7 +448,7 @@ def sync_runtime_from_config(base_dir: Path | None = None) -> dict:
     return rt
 
 
-def spawn_server(port: int) -> subprocess.Popen:
+def spawn_server(port: int, token: str = "") -> subprocess.Popen:
     # Prefer the project venv: it pins `mcp` to a known-good version, so a
     # system-wide pip upgrade cannot break this agent.
     python = str(pos.venv_python(BASE, windowed=False))
@@ -457,7 +457,13 @@ def spawn_server(port: int) -> subprocess.Popen:
     log(f"starting MCP server on port {port} (python: {python})")
     kwargs = pos.subprocess_popen_kwargs(detached=True, no_window=True)
     if not pos.IS_WINDOWS:
-        kwargs["env"] = pos.gui_env()
+        env = dict(pos.gui_env())
+        # gui_env() deliberately strips secrets from child processes, but the
+        # MCP server needs this one to enable path-token authentication.
+        effective_token = token or os.environ.get("GEMINI_AGENT_TOKEN", "")
+        if effective_token:
+            env["GEMINI_AGENT_TOKEN"] = effective_token
+        kwargs["env"] = env
     return subprocess.Popen(
         [python, str(BASE / "server.py"), str(port)],
         cwd=str(BASE),
@@ -878,7 +884,7 @@ def main() -> int:
             if server is None or server.poll() is not None:
                 if server is not None:
                     log(f"MCP server exited (code {server.returncode}) - restarting")
-                server = spawn_server(PORT)
+                server = spawn_server(PORT, token)
                 server_started_at = time.monotonic()
                 server_unhealthy_streak = 0
                 write_state(server_pid=server.pid)
@@ -906,7 +912,7 @@ def main() -> int:
                     "consecutive /health checks - restarting wedged server"
                 )
                 graceful_stop_process(server.pid)
-                server = spawn_server(PORT)
+                server = spawn_server(PORT, token)
                 server_started_at = time.monotonic()
                 server_unhealthy_streak = 0
                 write_state(server_pid=server.pid)
