@@ -393,10 +393,14 @@ async def run_m4_tests() -> int:
             )
 
             # L4b: Linux watchdog.spawn_server preserves GEMINI_AGENT_TOKEN while keeping other secrets stripped
-            captured_popen_kwargs: list[dict[str, Any]] = []
+            captured_popen_envs: list[dict[str, Any]] = []
 
             def _fake_popen(*args, **kwargs):
-                captured_popen_kwargs.append(kwargs)
+                captured_popen_envs.append(dict(kwargs.get("env") or {}))
+                for stream_key in ("stdout", "stderr"):
+                    stream = kwargs.get(stream_key)
+                    if stream is not None and hasattr(stream, "close"):
+                        stream.close()
                 return SimpleNamespace(pid=42424)
 
             with (
@@ -406,7 +410,7 @@ async def run_m4_tests() -> int:
                 mock.patch.object(watchdog.subprocess, "Popen", side_effect=_fake_popen),
             ):
                 watchdog.spawn_server(8765, "gpa_linux_token_explicit_123")
-                explicit_env = captured_popen_kwargs[-1].get("env", {})
+                explicit_env = captured_popen_envs[-1]
                 check(
                     "L4: Linux spawn_server forwards explicit GEMINI_AGENT_TOKEN into sanitized gui_env",
                     explicit_env.get("GEMINI_AGENT_TOKEN") == "gpa_linux_token_explicit_123"
@@ -416,7 +420,7 @@ async def run_m4_tests() -> int:
 
                 with mock.patch.dict(os.environ, {"GEMINI_AGENT_TOKEN": "gpa_linux_token_env_456"}, clear=False):
                     watchdog.spawn_server(8765)
-                    fallback_env = captured_popen_kwargs[-1].get("env", {})
+                    fallback_env = captured_popen_envs[-1]
                     check(
                         "L4: Linux spawn_server falls back to os.environ GEMINI_AGENT_TOKEN when token arg omitted",
                         fallback_env.get("GEMINI_AGENT_TOKEN") == "gpa_linux_token_env_456",
@@ -425,7 +429,7 @@ async def run_m4_tests() -> int:
 
                 with mock.patch.dict(os.environ, {"GEMINI_AGENT_TOKEN": "gpa_linux_token_env_456"}, clear=False):
                     watchdog.spawn_admin(8768)
-                    admin_env = captured_popen_kwargs[-1].get("env", {})
+                    admin_env = captured_popen_envs[-1]
                     check(
                         "L4: Linux spawn_admin keeps GEMINI_AGENT_TOKEN stripped from gui_env",
                         "GEMINI_AGENT_TOKEN" not in admin_env,
