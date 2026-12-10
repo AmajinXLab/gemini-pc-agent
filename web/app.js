@@ -147,10 +147,15 @@
   }
 
   // --- Sparkline SVG renderer (with 80% threshold line & gradient area) ---
+  function cssVar(name, fallback) {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return v || fallback;
+  }
+
   function renderSparkline(svgEl, values, strokeColor, gradId) {
     const w = 320, h = 72, pad = 6;
     const y80 = h - pad - 0.8 * (h - pad * 2);
-    const threshLine = `<line x1="0" y1="${y80.toFixed(1)}" x2="${w}" y2="${y80.toFixed(1)}" stroke="#D96570" stroke-opacity="0.55" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke" />`;
+    const threshLine = `<line x1="0" y1="${y80.toFixed(1)}" x2="${w}" y2="${y80.toFixed(1)}" stroke="${cssVar("--accent-rose", "#A11B1B")}" stroke-opacity="0.5" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke" />`;
 
     if (!values || values.length === 0) {
       svgEl.innerHTML = threshLine;
@@ -225,7 +230,7 @@
       `<div class="disk-ring-wrap">` +
       `<svg class="disk-ring-svg" viewBox="0 0 144 144">` +
       `<defs><linearGradient id="diskRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">` +
-      `<stop offset="0%" stop-color="#4285F4"/><stop offset="55%" stop-color="#6E63F5"/><stop offset="100%" stop-color="#9B72CB"/>` +
+      `<stop offset="0%" stop-color="${cssVar("--accent-blue", "#A85B00")}"/><stop offset="100%" stop-color="${cssVar("--accent-blue", "#A85B00")}"/>` +
       `</linearGradient></defs>` +
       `<circle class="disk-ring-track" cx="72" cy="72" r="${r}"/>` +
       `<circle class="disk-ring-fill" cx="72" cy="72" r="${r}" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"/>` +
@@ -372,8 +377,8 @@
     }
     $("sysTime").textContent = cur.ts || "—";
 
-    renderSparkline($("cpuSpark"), cpuVals, "#4285F4", "cpuSparkGrad");
-    renderSparkline($("ramSpark"), hist.map((x) => Number(x.ram_pct) || 0), "#9B72CB", "ramSparkGrad");
+    renderSparkline($("cpuSpark"), cpuVals, cssVar("--accent-blue", "#A85B00"), "cpuSparkGrad");
+    renderSparkline($("ramSpark"), hist.map((x) => Number(x.ram_pct) || 0), cssVar("--accent-indigo", "#2B3A45"), "ramSparkGrad");
 
     renderDiskStorage(cur.disks || {});
   }
@@ -1098,6 +1103,40 @@
   }
 
   // --- System logs tab & realtime polling ---
+  // Collapse consecutive repetitions of an identical line-block (display only).
+  function collapseRepeatedLines(lines) {
+    const out = [];
+    const n = lines.length;
+    let i = 0;
+    while (i < n) {
+      let matched = false;
+      const maxBlock = Math.min(64, Math.floor((n - i) / 2));
+      for (let len = 1; len <= maxBlock; len++) {
+        let run = 1;
+        while (i + (run + 1) * len <= n) {
+          let same = true;
+          for (let k = 0; k < len; k++) {
+            if (lines[i + run * len + k] !== lines[i + k]) { same = false; break; }
+          }
+          if (!same) break;
+          run++;
+        }
+        if (run > 1) {
+          out.push(...lines.slice(i, i + len));
+          out.push(`········ repeated ×${run} ········`);
+          i += len * run;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        out.push(lines[i]);
+        i++;
+      }
+    }
+    return out.join("\n");
+  }
+
   function syncLogLiveBadge() {
     const badge = $("logLiveBadge");
     const chk = $("logLiveToggle");
@@ -1119,10 +1158,11 @@
       const r = await api(`/api/logs/${encodeURIComponent(name)}?lines=${encodeURIComponent(lines)}`);
       if (!r.ok) return;
       const data = await r.json();
-      const text = (data.lines || []).join("\n") || "(empty)";
-      if (!silent || text !== state.lastSysLogText) {
-        state.lastSysLogText = text;
-        pre.textContent = text;
+      const rawLines = data.lines || [];
+      const raw = rawLines.join("\n") || "(empty)";
+      if (!silent || raw !== state.lastSysLogText) {
+        state.lastSysLogText = raw;
+        pre.textContent = rawLines.length ? collapseRepeatedLines(rawLines) : "(empty)";
         const autoScroll = $("logAutoScrollToggle");
         if (autoScroll && autoScroll.checked) {
           pre.scrollTop = pre.scrollHeight;

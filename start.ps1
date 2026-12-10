@@ -179,9 +179,9 @@ function Stop-ProcessesGracefully {
     Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
         ForEach-Object {
             $cl = $_.CommandLine
-            if ($cl -like '*Gemini-PC-Agent*watchdog.py*') { [void]$watchdogPids.Add([int]$_.ProcessId) }
-            elseif ($cl -like '*Gemini-PC-Agent*server.py*') { [void]$serverPids.Add([int]$_.ProcessId) }
-            elseif ($cl -like '*Gemini-PC-Agent*admin.py*') { [void]$adminPids.Add([int]$_.ProcessId) }
+            if ($cl -like "*$Root*watchdog.py*") { [void]$watchdogPids.Add([int]$_.ProcessId) }
+            elseif ($cl -like "*$Root*server.py*") { [void]$serverPids.Add([int]$_.ProcessId) }
+            elseif ($cl -like "*$Root*admin.py*") { [void]$adminPids.Add([int]$_.ProcessId) }
         }
 
     if ($IncludeTunnel) {
@@ -294,7 +294,7 @@ if ($Status) {
     # The server can outlive the watchdog, so report that state explicitly.
     if (-not $watchdogAlive) {
         $srvProc = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.CommandLine -like "*Gemini-PC-Agent*server.py*" } |
+            Where-Object { $_.CommandLine -like "*$Root*server.py*" } |
             Select-Object -First 1
         if ($srvProc) {
             Write-Output "MCPServer: running (UNSUPERVISED) PID=$($srvProc.ProcessId)"
@@ -502,7 +502,7 @@ if (-not $ready) {
 # WMI returns the PID of the cmd.exe wrapper, so resolve the real python PIDs
 # by matching the command line (newest first).
 $serverPid = (Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -like "*Gemini-PC-Agent*server.py*" } |
+    Where-Object { $_.CommandLine -like "*$Root*server.py*" } |
     Sort-Object CreationDate -Descending | Select-Object -First 1).ProcessId
 
 $adminPid = $null
@@ -512,12 +512,12 @@ if ($AdminEnabled) {
         Start-Sleep -Milliseconds 300
     }
     $adminPid = (Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -like "*Gemini-PC-Agent*admin.py*" } |
+        Where-Object { $_.CommandLine -like "*$Root*admin.py*" } |
         Sort-Object CreationDate -Descending | Select-Object -First 1).ProcessId
 }
 
 $watchdogRealPid = (Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -like "*Gemini-PC-Agent*watchdog.py*" } |
+    Where-Object { $_.CommandLine -like "*$Root*watchdog.py*" } |
     Sort-Object CreationDate -Descending | Select-Object -First 1).ProcessId
 if ($watchdogRealPid) { $watchdogPid = $watchdogRealPid }
 

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Gemini PC Agent — Admin Dashboard</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=202612101444">
 </head>
 <body>
   <!-- LOGIN VIEW (FigCraft 1375) -->
@@ -313,12 +313,12 @@
                 <div class="card-meta" id="statMcpMeta">Port — · Tools —</div>
               </div>
               <svg class="kpi-mini-viz" viewBox="0 0 58 34" aria-hidden="true">
-                <rect x="4" y="22" width="5" height="10" rx="2" fill="#4285F4"/>
-                <rect x="13" y="18" width="5" height="14" rx="2" fill="#4285F4"/>
-                <rect x="22" y="14" width="5" height="18" rx="2" fill="#6E63F5"/>
-                <rect x="31" y="10" width="5" height="22" rx="2" fill="#6E63F5"/>
-                <rect x="40" y="6" width="5" height="26" rx="2" fill="#9B72CB"/>
-                <rect x="49" y="3" width="5" height="29" rx="2" fill="#D96570"/>
+                <rect x="4" y="22" width="5" height="10" rx="2" fill="var(--accent-blue)"/>
+                <rect x="13" y="18" width="5" height="14" rx="2" fill="var(--accent-blue)"/>
+                <rect x="22" y="14" width="5" height="18" rx="2" fill="var(--accent-indigo)"/>
+                <rect x="31" y="10" width="5" height="22" rx="2" fill="var(--accent-indigo)"/>
+                <rect x="40" y="6" width="5" height="26" rx="2" fill="var(--accent-purple)"/>
+                <rect x="49" y="3" width="5" height="29" rx="2" fill="var(--accent-rose)"/>
               </svg>
             </div>
           </div>
@@ -337,7 +337,7 @@
                 <div class="card-meta" id="statWatchdogMeta">Heartbeat —</div>
               </div>
               <svg class="kpi-mini-viz" viewBox="0 0 58 34" aria-hidden="true">
-                <polyline fill="none" stroke="#6E63F5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="2,28 18,24 30,26 44,10 56,6"/>
+                <polyline fill="none" stroke="var(--accent-indigo)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="2,28 18,24 30,26 44,10 56,6"/>
               </svg>
             </div>
           </div>
@@ -359,7 +359,7 @@
                 </div>
               </div>
               <svg class="kpi-mini-viz" viewBox="0 0 58 34" aria-hidden="true">
-                <path d="M2 24 Q14 4 28 18 T56 14" fill="none" stroke="#9B72CB" stroke-width="2.2" stroke-linecap="round"/>
+                <path d="M2 24 Q14 4 28 18 T56 14" fill="none" stroke="var(--accent-purple)" stroke-width="2.2" stroke-linecap="round"/>
               </svg>
             </div>
           </div>
@@ -678,12 +678,12 @@
                   <textarea id="secCmdDeny" rows="3"></textarea>
                 </label>
                 <div class="inline-3">
-                  <label>Max / Min <input id="rlMin" type="number" min="0"></label>
+                  <label>Max / Minute <input id="rlMin" type="number" min="0"></label>
                   <label>Max / Hour <input id="rlHour" type="number" min="0"></label>
                   <label>Max / Day <input id="rlDay" type="number" min="0"></label>
                 </div>
                 <div class="inline-2">
-                  <label>Approval Timeout (sec) <input id="secAprTimeout" type="number" min="10"></label>
+                  <label>Approval Timeout (3–8 sec) <input id="secAprTimeout" type="number" min="3" max="8"></label>
                   <label>Max Undo Snapshots <input id="secUndoMax" type="number" min="1" max="200"></label>
                 </div>
                 <label class="check-row"><input id="secReqApr" type="checkbox"> Require approval for all destructive tools</label>
@@ -900,7 +900,7 @@
             <label class="check-row"><input name="tunnel.force_overwrite" type="checkbox"> Force overwrite conflicting Tailscale port (off by default to protect other services)</label>
             <div style="margin-top:8px">
               <button type="button" id="refreshTsStatusBtn" class="btn ghost btn-sm">Check Tailscale Ports</button>
-              <div id="tsPortStatusBox" class="muted" style="margin-top:6px;font-size:12px">Click "Check Tailscale Ports" to inspect active Serve/Funnel mappings.</div>
+              <div id="tsPortStatusBox" class="ts-port-status">Click "Check Tailscale Ports" to inspect active Serve/Funnel mappings.</div>
             </div>
           </fieldset>
 
@@ -952,12 +952,19 @@
               </select>
               <input id="logLinesInput" type="number" value="150" min="20" max="2000" style="width:95px">
               <button id="logRefreshBtn" class="btn primary">Reload</button>
-              <label class="check-row" style="margin:0 4px">
-                <input id="logLiveToggle" type="checkbox" checked> Live (2s)
+              <label class="log-toggle" title="Streaming log tiap 2 detik">
+                <span>Live · 2s</span>
+                <span class="toggle-switch">
+                  <input id="logLiveToggle" type="checkbox" checked>
+                  <span class="toggle-slider"></span>
+                </span>
               </label>
-              <span id="logLiveBadge" class="live-badge active">LIVE</span>
-              <label class="check-row" style="margin:0 4px">
-                <input id="logAutoScrollToggle" type="checkbox" checked> Auto-scroll
+              <label class="log-toggle" title="Gulir otomatis ke baris terbaru">
+                <span>Auto-scroll</span>
+                <span class="toggle-switch">
+                  <input id="logAutoScrollToggle" type="checkbox" checked>
+                  <span class="toggle-slider"></span>
+                </span>
               </label>
             </div>
             <pre id="sysLogPre" class="log-pre">Loading...</pre>
@@ -971,8 +978,12 @@
               <select id="auditTool"><option value="">All tools</option></select>
               <input id="auditLimit" type="number" value="200" min="10" max="2000" style="width:95px">
               <button id="auditSearchBtn" class="btn primary">Filter</button>
-              <label class="check-row" style="margin:0 4px">
-                <input id="auditLiveToggle" type="checkbox" checked> Live
+              <label class="log-toggle" title="Live update dari SSE">
+                <span>Live</span>
+                <span class="toggle-switch">
+                  <input id="auditLiveToggle" type="checkbox" checked>
+                  <span class="toggle-slider"></span>
+                </span>
               </label>
               <button id="exportJsonBtn" class="btn ghost">Export JSON</button>
               <button id="exportCsvBtn" class="btn ghost">Export CSV</button>
@@ -1017,6 +1028,6 @@
   </div>
 
   <script src="/static/i18n.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=202612101444"></script>
 </body>
 </html>
