@@ -2157,6 +2157,9 @@ textarea { font-family: var(--font-data); font-size: 0.8rem; }
   margin-top: 8px;
   font-family: var(--font-data);
   font-size: 0.72rem;
+.ts-port-status > div + div { margin-top: 3px; }
+.ts-port-status { white-space: pre-wrap; }
+.ts-port-status.brain-err { border-color: var(--danger); color: var(--danger); }
   line-height: 1.55;
   color: var(--text-2);
   background: var(--card);
