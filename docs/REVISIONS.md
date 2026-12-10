@@ -10,6 +10,7 @@
 | REV-002 | 2026-12-07 | Admin Dashboard (`web/app.js`) | Persist active tab, sub-tab, and selected log file in `localStorage` + URL hash across page refresh | B-001 | Done | Verified locally (`node --check`, DOM ID check `MISSING: []`); uncommitted. |
 | REV-003 | 2026-12-07 | Logs Tab (`web/index.html`, `web/app.js`) | Add realtime live auto-refresh (2s polling + auto-scroll for System Logs, live SSE append for Audit Log) | B-001 | Done | Verified locally (`node --check`, DOM ID check `MISSING: []`); uncommitted. |
 | REV-004 | 2026-12-07 | Fresh Install / Config (`config.example.json`, `release_gate.py`) | Fix Issue #1 fresh-install bug: update `config.example.json` to `"version": 2`, enforce `version == SCHEMA_VERSION` in `release_gate.py`, and reply to GitHub Issue #1 | B-002 | Done | Verified via `release_gate.py`, `test_release_gate.py`, `test_phase0_security.py`. |
+| REV-005 | 2026-12-10 | Linux Watchdog (`watchdog.py`, `tests/test_linux_parity.py`) | Fix Linux MCP `/<token>/mcp` 404 after full restart by preserving `GEMINI_AGENT_TOKEN` in `spawn_server()` sanitized `pos.gui_env()` while keeping other secrets and `spawn_admin()` stripped; prepare `v1.6.1` hotfix | B-003 | Done | Verified locally (`py_compile`, `test_linux_parity.py` `FAILS=0`, `test_restart_resilience.py` `FAILS=0`, `test_release_gate.py` `FAILS=0`, `release_gate.py --tag v1.6.1` `PASS`); uncommitted. |
 
 **Allowed Statuses:** `Queued` | `Planned` | `In Progress` | `Done` | `Deferred` | `Rejected`
 
