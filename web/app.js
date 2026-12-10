@@ -20,6 +20,7 @@
     logTimer: null,
     logFetching: false,
     lastSysLogText: "",
+    lastSysLogRaw: [],
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1068,6 +1069,7 @@
       tr.append(td1, td2, td3);
       body.appendChild(tr);
     }
+    renderToolStats();
   }
 
   function prependLiveAuditRow(item) {
@@ -1100,6 +1102,7 @@
     body.prepend(tr);
     const maxRows = Number(($("auditLimit") && $("auditLimit").value) || 200);
     while (body.children.length > maxRows) body.lastElementChild.remove();
+    renderToolStats();
   }
 
   // --- System logs tab & realtime polling ---
@@ -1146,6 +1149,49 @@
     badge.textContent = active ? "LIVE" : "PAUSED";
   }
 
+  function escHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      if (c === "&") return "&" + "amp;";
+      if (c === "<") return "&" + "lt;";
+      if (c === ">") return "&" + "gt;";
+      if (c === "\"") return "&" + "quot;";
+      return "&" + "#39;";
+    });
+  }
+
+  function renderSysLog(rawLines) {
+    const pre = $("sysLogPre");
+    if (!pre) return;
+    const q = (($("logFilterInput") && $("logFilterInput").value) || "").trim().toLowerCase();
+    let lines = rawLines;
+    if (q) lines = lines.filter((l) => l.toLowerCase().includes(q));
+    pre.textContent = lines.length ? collapseRepeatedLines(lines) : (rawLines.length ? "(no matching lines)" : "(empty)");
+    const badge = $("logStatsBadge");
+    if (badge) badge.textContent = q ? `${lines.length}/${rawLines.length} LN` : `${lines.length} LN`;
+    const auto = $("logAutoScrollToggle");
+    if (auto && auto.checked) pre.scrollTop = pre.scrollHeight;
+  }
+
+  function renderToolStats() {
+    const box = $("auditToolStats");
+    if (!box) return;
+    const counts = {};
+    for (const e of state.auditEntries) {
+      const t = (e.tool || "?").slice(0, 40);
+      counts[t] = (counts[t] || 0) + 1;
+    }
+    const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const max = top.length ? top[0][1] : 1;
+    const rows = top.map(([t, c]) =>
+      `<div class="ts-row"><span class="ts-tool" title="${escHtml(t)}">${escHtml(t)}</span>` +
+      `<span class="ts-track"><span class="ts-fill" style="width:${Math.round((c / max) * 100)}%"></span></span>` +
+      `<span class="ts-count">${c}</span></div>`
+    ).join("");
+    box.innerHTML =
+      `<div class="ts-head">TOOL USAGE · LAST ${state.auditEntries.length} EVENTS</div>` +
+      (rows || `<div class="muted">No data yet.</div>`);
+  }
+
   async function loadSysLog({ silent = false } = {}) {
     if (state.logFetching) return;
     const sel = $("logFileSelect");
@@ -1159,14 +1205,11 @@
       if (!r.ok) return;
       const data = await r.json();
       const rawLines = data.lines || [];
+      state.lastSysLogRaw = rawLines;
       const raw = rawLines.join("\n") || "(empty)";
       if (!silent || raw !== state.lastSysLogText) {
         state.lastSysLogText = raw;
-        pre.textContent = rawLines.length ? collapseRepeatedLines(rawLines) : "(empty)";
-        const autoScroll = $("logAutoScrollToggle");
-        if (autoScroll && autoScroll.checked) {
-          pre.scrollTop = pre.scrollHeight;
-        }
+        renderSysLog(rawLines);
       }
     } catch {
     } finally {
@@ -1942,6 +1985,30 @@
   });
 
   $("logRefreshBtn").addEventListener("click", () => loadSysLog());
+  $("logFilterInput").addEventListener("input", () => renderSysLog(state.lastSysLogRaw));
+  $("logCopyBtn").addEventListener("click", () => {
+    const pre = $("sysLogPre");
+    if (!pre) return;
+    const text = pre.textContent;
+    const fallbackCopy = () => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch {}
+      ta.remove();
+      return ok;
+    };
+    const done = (ok) => showToast(ok ? "Log copied to clipboard." : "Copy failed.");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => done(true), () => done(fallbackCopy()));
+    } else {
+      done(fallbackCopy());
+    }
+  });
   $("logFileSelect").addEventListener("change", () => {
     try { localStorage.setItem(STORAGE_KEYS.logFile, $("logFileSelect").value); } catch {}
     state.lastSysLogText = "";

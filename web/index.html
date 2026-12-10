@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Gemini PC Agent — Admin Dashboard</title>
-  <link rel="stylesheet" href="/static/style.css?v=202612101444">
+  <link rel="stylesheet" href="/static/style.css?v=202612101455">
 </head>
 <body>
   <!-- LOGIN VIEW (FigCraft 1375) -->
@@ -952,6 +952,9 @@
               </select>
               <input id="logLinesInput" type="number" value="150" min="20" max="2000" style="width:95px">
               <button id="logRefreshBtn" class="btn primary">Reload</button>
+              <input id="logFilterInput" type="text" placeholder="filter lines..." style="width:150px">
+              <span id="logStatsBadge" class="log-stats">—</span>
+              <button id="logCopyBtn" class="btn-mini" title="Copy isi log yang terlihat">Copy</button>
               <label class="log-toggle" title="Streaming log tiap 2 detik">
                 <span>Live · 2s</span>
                 <span class="toggle-switch">
@@ -988,6 +991,7 @@
               <button id="exportJsonBtn" class="btn ghost">Export JSON</button>
               <button id="exportCsvBtn" class="btn ghost">Export CSV</button>
             </div>
+            <div id="auditToolStats" class="tool-stats"></div>
             <div class="table-wrap">
               <table class="card-table">
                 <thead>
@@ -1028,6 +1032,6 @@
   </div>
 
   <script src="/static/i18n.js"></script>
-  <script src="/static/app.js?v=202612101444"></script>
+  <script src="/static/app.js?v=202612101455"></script>
 </body>
 </html>
