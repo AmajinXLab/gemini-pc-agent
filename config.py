@@ -126,6 +126,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "record_tool_results": False,
         "record_duration": True,
     },
+    # External OpenAI-compatible brains. Secrets live ONLY in config.json
+    # (gitignored). Repo defaults stay empty on purpose — never commit keys.
+    "brains": {
+        "active": "gemini-web",
+        "profiles": {
+            "fathur": {"label": "BANSOS fathur", "base_url": "", "api_key": "", "model": "", "max_tokens": 1024},
+            "stb": {"label": "STB masb", "base_url": "", "api_key": "", "model": "", "max_tokens": 1024},
+        },
+    },
 }
 
 _lock = threading.RLock()
@@ -508,6 +517,21 @@ def save(cfg: dict[str, Any], path: Path = CONFIG_FILE) -> dict[str, Any]:
             if section in clean_cfg and isinstance(clean_cfg[section], dict):
                 clean_cfg[section].pop("token_present", None)
 
+        # Brain api_key: restore the real stored value when the round-tripped
+        # payload carries the [REDACTED] sentinel produced by get_redacted().
+        brains_in = clean_cfg.get("brains")
+        if isinstance(brains_in, dict) and isinstance(brains_in.get("profiles"), dict):
+            stored_profiles: dict[str, Any] = {}
+            try:
+                if path.exists():
+                    stored_raw = json.loads(path.read_text(encoding="utf-8-sig"))
+                    stored_profiles = ((stored_raw.get("brains") or {}).get("profiles") or {})
+            except Exception:
+                stored_profiles = {}
+            for pid, prof in brains_in["profiles"].items():
+                if isinstance(prof, dict) and prof.get("api_key") == "[REDACTED]":
+                    prof["api_key"] = str((stored_profiles.get(pid) or {}).get("api_key", "") or "")
+
         # Preserve user's list values for known sections during merge
         # This prevents losing user-configured lists like allowed_projects during migration
         def merge_preserving_lists(base: dict, override: dict) -> dict:
@@ -568,6 +592,10 @@ def get_redacted(path: Path = CONFIG_FILE) -> dict[str, Any]:
     admin_file = BASE_DIR / str(cfg.get("admin", {}).get("token_file", "admin-token.txt"))
     cfg.setdefault("auth", {})["token_present"] = auth_file.exists() and bool(auth_file.read_text(encoding="utf-8-sig").strip())
     cfg.setdefault("admin", {})["token_present"] = admin_file.exists() and bool(admin_file.read_text(encoding="utf-8-sig").strip())
+    # Brain API keys never leave the machine: mask in every API response.
+    for prof in ((cfg.get("brains") or {}).get("profiles") or {}).values():
+        if isinstance(prof, dict) and prof.get("api_key"):
+            prof["api_key"] = "[REDACTED]"
     return cfg
 
 

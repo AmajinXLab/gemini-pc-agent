@@ -1959,6 +1959,80 @@
 
   $("settingsForm").addEventListener("submit", saveConfig);
   if ($("refreshTsStatusBtn")) $("refreshTsStatusBtn").addEventListener("click", loadTunnelStatus);
+  // --- AI Brain: test & ask (uses saved config, not the form draft) -------
+  function brainBox(text, isError) {
+    const box = $("brainStatusBox");
+    if (!box) return;
+    box.textContent = text;
+    box.classList.toggle("brain-err", Boolean(isError));
+  }
+
+  async function brainTest(profile) {
+    const btn = $(profile === "fathur" ? "brainTestFathur" : "brainTestStb");
+    if (btn) { btn.disabled = true; btn.textContent = "Testing..."; }
+    brainBox(`Pinging ${profile} (uses saved config)...`);
+    try {
+      const r = await api("/api/brain/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile }),
+      });
+      const d = await r.json();
+      if (d.ok) {
+        const u = d.usage || {};
+        brainBox(
+          `${profile}: OK — model=${d.model} reply="${(d.content || "").slice(0, 60)}" ` +
+          `tokens=${u.total_tokens ?? "?"} elapsed=${d.elapsed}s`
+        );
+      } else {
+        brainBox(`${profile}: FAIL — ${d.error || r.status}`, true);
+      }
+    } catch (e) {
+      brainBox(`${profile}: FAIL — ${e.message || e}`, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = profile === "fathur" ? "Test fathur" : "Test stb"; }
+    }
+  }
+
+  async function brainAsk() {
+    const input = $("brainAskInput");
+    const prompt = (input && input.value || "").trim();
+    if (!prompt) return;
+    const btn = $("brainAskBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "..."; }
+    brainBox("Thinking...");
+    try {
+      const r = await api("/api/brain/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt }),
+      });
+      const d = await r.json();
+      if (d.ok) {
+        brainBox(
+          `[${d.profile} · ${d.model} · ${d.elapsed}s]\n` +
+          (d.content || "(empty)") +
+          (d.finish_reason === "length" ? "\n(truncated — raise max_tokens)" : "")
+        );
+      } else {
+        brainBox(`FAIL — ${d.error || r.status}`, true);
+      }
+    } catch (e) {
+      brainBox(`FAIL — ${e.message || e}`, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Ask"; }
+    }
+  }
+
+  const testF = $("brainTestFathur");
+  if (testF) testF.addEventListener("click", () => brainTest("fathur"));
+  const testS = $("brainTestStb");
+  if (testS) testS.addEventListener("click", () => brainTest("stb"));
+  const askBtn = $("brainAskBtn");
+  if (askBtn) askBtn.addEventListener("click", brainAsk);
+  const askInput = $("brainAskInput");
+  if (askInput) askInput.addEventListener("keydown", (ev) => { if (ev.key === "Enter") brainAsk(); });
+
   $("resetCfgBtn").addEventListener("click", async () => {
     if (!confirm("Reset all settings to defaults?")) return;
     const r = await api("/api/config/reset", { method: "POST" });

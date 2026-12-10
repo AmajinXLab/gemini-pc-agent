@@ -50,6 +50,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 import agent_brain
+import brain_api
 import capabilities
 import config as cfg
 import platform_os as pos
@@ -677,6 +678,84 @@ async def api_config_reset(request: Request) -> JSONResponse:
             "restart_keys": restart_keys,
         }
     )
+
+
+async def api_brain_status(request: Request) -> JSONResponse:
+    """Masked overview of external brain profiles (+ optional quota probe)."""
+    err = _require_auth(request)
+    if err:
+        return err
+    c = cfg.load(force=True)
+    with_quota = request.query_params.get("quota", "0") in ("1", "true")
+    data = await asyncio.to_thread(brain_api.status, c.get("brains") or {}, with_quota=with_quota)
+    return JSONResponse(data)
+
+
+async def api_brain_test(request: Request) -> JSONResponse:
+    """Ping one brain profile with a tiny completion (uses saved config)."""
+    err = _require_auth(request, mutating=True)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    profile = str((body or {}).get("profile") or "").strip()
+    if not profile or "/" in profile or ".." in profile:
+        return JSONResponse({"error": "invalid profile"}, status_code=400)
+    c = cfg.load(force=True)
+    brains = c.get("brains") or {}
+    try:
+        data = await asyncio.to_thread(
+            brain_api.chat,
+            brains,
+            profile,
+            [{"role": "user", "content": "Reply with exactly: BRAIN-OK"}],
+            max_tokens=400,
+            timeout=60.0,
+        )
+    except brain_api.BrainError as exc:
+        _audit("brain_test", f"profile={profile} result=fail error={str(exc)[:120]}")
+        return JSONResponse({"ok": False, "profile": profile, "error": str(exc)})
+    _audit("brain_test", f"profile={profile} result=ok elapsed={data['elapsed']}s")
+    return JSONResponse(data)
+
+
+async def api_brain_chat(request: Request) -> JSONResponse:
+    """Send one user prompt to the active (or requested) brain profile."""
+    err = _require_auth(request, mutating=True)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    prompt = str((body or {}).get("prompt") or "").strip()
+    profile = str((body or {}).get("profile") or "").strip()
+    if not prompt:
+        return JSONResponse({"error": "empty prompt"}, status_code=400)
+    if len(prompt) > 4000:
+        return JSONResponse({"error": "prompt too long (max 4000 chars)"}, status_code=400)
+    if profile and ("/" in profile or ".." in profile):
+        return JSONResponse({"error": "invalid profile"}, status_code=400)
+    c = cfg.load(force=True)
+    brains = c.get("brains") or {}
+    target = profile or str(brains.get("active") or "")
+    if not target or target == "gemini-web":
+        return JSONResponse({"error": "no external brain selected"}, status_code=400)
+    try:
+        data = await asyncio.to_thread(
+            brain_api.chat,
+            brains,
+            target,
+            [{"role": "user", "content": prompt}],
+            timeout=90.0,
+        )
+    except brain_api.BrainError as exc:
+        _audit("brain_chat", f"profile={target} result=fail error={str(exc)[:120]}")
+        return JSONResponse({"ok": False, "profile": target, "error": str(exc)})
+    _audit("brain_chat", f"profile={target} elapsed={data['elapsed']}s chars={len(data['content'])}")
+    return JSONResponse(data)
 
 
 async def api_migration_status(request: Request) -> JSONResponse:
@@ -1993,6 +2072,9 @@ def build_app():
         Route("/api/config/reset", api_config_reset, methods=["POST"]),
         Route("/api/config/migration/status", api_migration_status, methods=["GET"]),
         Route("/api/config/migration/consent", api_migration_consent, methods=["POST"]),
+        Route("/api/brain/status", api_brain_status, methods=["GET"]),
+        Route("/api/brain/test", api_brain_test, methods=["POST"]),
+        Route("/api/brain/chat", api_brain_chat, methods=["POST"]),
         Route("/api/tools", api_tools_get, methods=["GET"]),
         Route("/api/tools/policy", api_tools_policy_put, methods=["PUT"]),
         Route("/api/approvals", api_approvals_get, methods=["GET"]),

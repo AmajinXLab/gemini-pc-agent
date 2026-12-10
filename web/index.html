@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Gemini PC Agent — Admin Dashboard</title>
-  <link rel="stylesheet" href="/static/style.css?v=202612101455">
+  <link rel="stylesheet" href="/static/style.css?v=202612101505">
 </head>
 <body>
   <!-- LOGIN VIEW (FigCraft 1375) -->
@@ -924,6 +924,43 @@
             <label>Obsidian Export Directory (optional) <input name="features.obsidian_export_dir" type="text" placeholder="Leave blank for logs/obsidian"></label>
           </fieldset>
 
+          <fieldset>
+            <legend>AI Brain (external, experimental)</legend>
+            <label>Active Brain
+              <select name="brains.active">
+                <option value="gemini-web">gemini-web (default, trusted)</option>
+                <option value="fathur">BANSOS fathur (community router)</option>
+                <option value="stb">STB masb (community router)</option>
+              </select>
+            </label>
+            <label>BANSOS fathur — Base URL
+              <input name="brains.profiles.fathur.base_url" placeholder="https://router.fathur.eu.cc/v1">
+            </label>
+            <div class="inline-2">
+              <label>API Key <input name="brains.profiles.fathur.api_key" type="password" autocomplete="off" placeholder="sk-...">
+              </label>
+              <label>Model <input name="brains.profiles.fathur.model" placeholder="subq/subq-savant-1.4">
+              </label>
+            </div>
+            <label>STB masb — Base URL
+              <input name="brains.profiles.stb.base_url" placeholder="https://ai.masb.web.id/v1">
+            </label>
+            <div class="inline-2">
+              <label>API Key <input name="brains.profiles.stb.api_key" type="password" autocomplete="off" placeholder="sk-...">
+              </label>
+              <label>Model <input name="brains.profiles.stb.model" placeholder="glm-5.3-flash">
+              </label>
+            </div>
+            <div class="controls">
+              <button type="button" id="brainTestFathur" class="btn-mini">Test fathur</button>
+              <button type="button" id="brainTestStb" class="btn-mini">Test stb</button>
+              <input id="brainAskInput" type="text" placeholder="Ask the active brain (nonsensitive only!)..." style="flex:1; min-width:180px">
+              <button type="button" id="brainAskBtn" class="btn-mini">Ask</button>
+            </div>
+            <div id="brainStatusBox" class="ts-port-status">Isi Base URL/Key/Model lalu Save Settings dulu — Test &amp; Ask memakai config tersimpan. Kunci dibagikan publik = perlakukan sebagai publik: jangan kirim data sensitif ke otak ini.</div>
+          </fieldset>
+
+
           <div class="form-actions">
             <button type="submit" class="btn primary"><span data-i18n="settings_save_btn">Save Settings</span></button>
             <button type="button" id="resetCfgBtn" class="btn ghost"><span data-i18n="settings_reset_btn">Reset Defaults</span></button>
@@ -1032,6 +1069,6 @@
   </div>
 
   <script src="/static/i18n.js"></script>
-  <script src="/static/app.js?v=202612101455"></script>
+  <script src="/static/app.js?v=202612101505"></script>
 </body>
 </html>
