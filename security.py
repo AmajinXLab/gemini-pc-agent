@@ -370,11 +370,14 @@ def _command_stays_in_projects(command: str, allowed_projects: list[str]) -> tup
     # Block parent directory traversal escapes and home/env-root escapes
     if re.search(r"(^|[\s\"'\\/;])(\.\.[\\/]){1,}", command) or re.search(r"(?i)\b(cd|sl|set-location|pushd)\s+\.\.", command):
         return False, "ERROR: Parent directory traversal ('..') is blocked in project scope mode."
-    if re.search(r"(?i)(\$home|\$env:userprofile|%userprofile%)", command):
+    if re.search(r"(?i)(\$home|\$env:userprofile|%userprofile%|\$\{HOME\})", command):
         return False, "ERROR: Home directory variables are blocked in project scope mode."
+    # Tilde expands to the user home on ALL platforms (PowerShell, and sh on
+    # POSIX). The previous non-Windows-only guard let `~\.gitconfig` through on
+    # Windows, so this check must be unconditional.
+    if re.search(r"(?:^|[\s\"'=:;])~(?=$|[\s'\"\\/])", command):
+        return False, "ERROR: Home directory (~) is blocked in project scope mode."
     if not pos.IS_WINDOWS:
-        if re.search(r"(?:^|[\s\"'=:])~(?:/|$|\s)", command) or "${HOME}" in command:
-            return False, "ERROR: Home directory (~ or ${HOME}) is blocked in project scope mode."
         for m in re.finditer(r"(?:^|[\s\"'=:])(/(?:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)?)", command):
             idx = m.start(1)
             if idx >= 2 and command[idx - 2 : idx] == ":/":
