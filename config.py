@@ -131,8 +131,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "brains": {
         "active": "gemini-web",
         "profiles": {
-            "fathur": {"label": "BANSOS fathur", "base_url": "", "api_key": "", "model": "", "max_tokens": 1024},
-            "stb": {"label": "STB masb", "base_url": "", "api_key": "", "model": "", "max_tokens": 1024},
+            "fathur": {"label": "BANSOS fathur", "provider": "custom-http", "base_url": "", "api_key": "", "model": "", "max_tokens": 1024},
+            "stb": {"label": "STB masb", "provider": "custom-http", "base_url": "", "api_key": "", "model": "", "max_tokens": 1024},
         },
     },
 }
