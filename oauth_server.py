@@ -84,6 +84,7 @@ _auth_codes: dict[str, dict[str, Any]] = {}
 _login_nonces: dict[str, dict[str, Any]] = {}
 _login_fails: dict[str, list[float]] = {}
 _dcr_hits: dict[str, list[float]] = {}
+_refresh_grace_cache: dict[str, dict[str, Any]] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -253,6 +254,11 @@ def _prune_expired_tokens_locked(store: dict[str, Any]) -> None:
     }
 
 
+def _evict_refresh_grace_for_grant_locked(grant_id: str) -> None:
+    for k in [k for k, v in _refresh_grace_cache.items() if v.get("grant_id") == grant_id]:
+        _refresh_grace_cache.pop(k, None)
+
+
 def _revoke_grant_locked(store: dict[str, Any], grant_id: str, *, reason: str = "revoked") -> bool:
     grant = store.get("grants", {}).get(grant_id)
     if not grant:
@@ -267,6 +273,7 @@ def _revoke_grant_locked(store: dict[str, Any], grant_id: str, *, reason: str = 
     for rec in store.get("refresh_tokens", {}).values():
         if rec.get("grant_id") == grant_id:
             rec["revoked"] = True
+    _evict_refresh_grace_for_grant_locked(grant_id)
     return True
 
 
@@ -350,6 +357,7 @@ def revoke_all_grants(*, clear_clients: bool = False, reason: str = "emergency_k
             store["grants"] = {}
         _auth_codes.clear()
         _login_nonces.clear()
+        _refresh_grace_cache.clear()
         _save_store(store)
         security.audit_log("oauth_revoke_all", f"revoked={count} clear_clients={clear_clients} reason={reason}")
         return count
@@ -363,6 +371,7 @@ def reset_ephemeral_state_for_tests() -> None:
         _login_nonces.clear()
         _login_fails.clear()
         _dcr_hits.clear()
+        _refresh_grace_cache.clear()
         _cached_store_sig = None
         _cached_store = None
 
@@ -836,6 +845,8 @@ def _prune_ephemeral_locked() -> None:
         _login_nonces.pop(k, None)
     for k in [k for k, v in _auth_codes.items() if float(v.get("expires_at", 0)) <= now - 300]:
         _auth_codes.pop(k, None)
+    for k in [k for k, v in _refresh_grace_cache.items() if float(v.get("expires_at", 0)) <= now]:
+        _refresh_grace_cache.pop(k, None)
 
 
 def _issue_login_nonce(ctx: dict[str, Any]) -> str:
@@ -1082,15 +1093,14 @@ def _issue_token_pair_locked(
     client_id: str,
     scope: str,
     resource: str,
+    reuse_refresh_token: str | None = None,
 ) -> dict[str, Any]:
     now = time.time()
     access_ttl = max(300, min(86400, int(cfg.get("auth.oauth_access_ttl_seconds", 3600) or 3600)))
     refresh_ttl = max(3600, min(365 * 86400, int(cfg.get("auth.oauth_refresh_ttl_seconds", 2592000) or 2592000)))
 
     access_token = f"gpa_at_{secrets.token_urlsafe(32)}"
-    refresh_token = f"gpa_rt_{secrets.token_urlsafe(36)}"
     at_hash = _sha256_hex(access_token)
-    rt_hash = _sha256_hex(refresh_token)
 
     store.setdefault("access_tokens", {})[at_hash] = {
         "grant_id": grant_id,
@@ -1101,16 +1111,22 @@ def _issue_token_pair_locked(
         "expires_at": now + access_ttl,
         "revoked": False,
     }
-    store.setdefault("refresh_tokens", {})[rt_hash] = {
-        "grant_id": grant_id,
-        "client_id": client_id,
-        "scope": scope,
-        "resource": resource,
-        "issued_at": now,
-        "expires_at": now + refresh_ttl,
-        "used": False,
-        "revoked": False,
-    }
+    if reuse_refresh_token:
+        refresh_token = reuse_refresh_token
+        rt_hash = _sha256_hex(refresh_token)
+    else:
+        refresh_token = f"gpa_rt_{secrets.token_urlsafe(36)}"
+        rt_hash = _sha256_hex(refresh_token)
+        store.setdefault("refresh_tokens", {})[rt_hash] = {
+            "grant_id": grant_id,
+            "client_id": client_id,
+            "scope": scope,
+            "resource": resource,
+            "issued_at": now,
+            "expires_at": now + refresh_ttl,
+            "used": False,
+            "revoked": False,
+        }
     grant = store["grants"][grant_id]
     grant["last_used_at"] = datetime.now().isoformat(timespec="seconds")
     grant["active_refresh_hash"] = rt_hash
@@ -1212,31 +1228,84 @@ async def oauth_token(request: Request) -> JSONResponse:
 
             grant_id = str(rt_rec.get("grant_id") or "")
             grant = store.get("grants", {}).get(grant_id)
+            now = time.time()
 
-            # Strict refresh rotation replay detection: revoke entire grant family
-            if rt_rec.get("used") or rt_rec.get("revoked") or not grant or grant.get("revoked"):
+            if rt_rec.get("client_id") != client_id:
+                if rt_rec.get("used") and grant_id:
+                    _revoke_grant_locked(store, grant_id, reason="refresh_token_replay")
+                    _save_store(store)
+                    security.audit_log("oauth_refresh_replay", f"client_id={client_id} grant_id={grant_id} reason=client_mismatch")
+                return _no_store_json({"error": "invalid_grant", "error_description": "Client mismatch for refresh_token."}, status_code=400)
+
+            if rt_rec.get("revoked") or not grant or grant.get("revoked"):
+                if grant_id and grant and not grant.get("revoked"):
+                    _revoke_grant_locked(store, grant_id, reason="refresh_token_replay")
+                    _save_store(store)
+                security.audit_log("oauth_refresh_replay", f"client_id={client_id} grant_id={grant_id}")
+                return _no_store_json({"error": "invalid_grant", "error_description": "Refresh token revoked or already used."}, status_code=400)
+
+            if float(rt_rec.get("expires_at", 0)) <= now:
+                rt_rec["revoked"] = True
+                _save_store(store)
+                return _no_store_json({"error": "invalid_grant", "error_description": "Refresh token expired."}, status_code=400)
+
+            # Idempotent rotation grace window: concurrent cloud workers (e.g., parallel MCP calls)
+            # may present the previous refresh_token seconds after the first worker rotated it.
+            if rt_rec.get("used"):
+                _prune_ephemeral_locked()
+                grace_entry = _refresh_grace_cache.get(rt_hash)
+                if (
+                    grace_entry
+                    and float(grace_entry.get("expires_at", 0)) > now
+                    and grace_entry.get("client_id") == client_id
+                    and grace_entry.get("grant_id") == grant_id
+                    and grant.get("active_refresh_hash") == grace_entry.get("next_refresh_hash")
+                ):
+                    cached_payload = dict(grace_entry["payload"])
+                    at_exp = float(grace_entry.get("access_expires_at", 0))
+                    if at_exp > now:
+                        cached_payload["expires_in"] = max(1, int(at_exp - now))
+                    security.audit_log("oauth_refresh_grace_hit", f"client_id={client_id} grant_id={grant_id}")
+                    return _no_store_json(cached_payload, status_code=200)
+
                 if grant_id:
                     _revoke_grant_locked(store, grant_id, reason="refresh_token_replay")
                     _save_store(store)
                 security.audit_log("oauth_refresh_replay", f"client_id={client_id} grant_id={grant_id}")
                 return _no_store_json({"error": "invalid_grant", "error_description": "Refresh token revoked or already used."}, status_code=400)
 
-            if rt_rec.get("client_id") != client_id:
-                return _no_store_json({"error": "invalid_grant", "error_description": "Client mismatch for refresh_token."}, status_code=400)
-
-            if float(rt_rec.get("expires_at", 0)) <= time.time():
-                rt_rec["revoked"] = True
-                _save_store(store)
-                return _no_store_json({"error": "invalid_grant", "error_description": "Refresh token expired."}, status_code=400)
-
-            rt_rec["used"] = True
-            payload = _issue_token_pair_locked(
-                store,
-                grant_id=grant_id,
-                client_id=client_id,
-                scope=str(rt_rec.get("scope") or DEFAULT_SCOPE),
-                resource=str(rt_rec.get("resource") or _canonical_resource(base)),
-            )
+            rotate = bool(cfg.get("auth.oauth_rotate_refresh_tokens", True))
+            if rotate:
+                rt_rec["used"] = True
+                rt_rec["used_at"] = now
+                payload = _issue_token_pair_locked(
+                    store,
+                    grant_id=grant_id,
+                    client_id=client_id,
+                    scope=str(rt_rec.get("scope") or DEFAULT_SCOPE),
+                    resource=str(rt_rec.get("resource") or _canonical_resource(base)),
+                )
+                raw_grace = cfg.get("auth.oauth_refresh_grace_seconds", 60)
+                grace_s = max(0, min(300, 60 if raw_grace is None else int(raw_grace)))
+                if grace_s > 0:
+                    _prune_ephemeral_locked()
+                    _refresh_grace_cache[rt_hash] = {
+                        "grant_id": grant_id,
+                        "client_id": client_id,
+                        "next_refresh_hash": _sha256_hex(payload["refresh_token"]),
+                        "access_expires_at": now + int(payload["expires_in"]),
+                        "expires_at": now + grace_s,
+                        "payload": dict(payload),
+                    }
+            else:
+                payload = _issue_token_pair_locked(
+                    store,
+                    grant_id=grant_id,
+                    client_id=client_id,
+                    scope=str(rt_rec.get("scope") or DEFAULT_SCOPE),
+                    resource=str(rt_rec.get("resource") or _canonical_resource(base)),
+                    reuse_refresh_token=refresh_token,
+                )
             _save_store(store)
             security.audit_log("oauth_token_refreshed", f"client_id={client_id} grant_id={grant_id}")
             return _no_store_json(payload, status_code=200)
