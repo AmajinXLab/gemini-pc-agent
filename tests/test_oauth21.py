@@ -449,7 +449,7 @@ def run_tests() -> int:
                 r_replay_code.status_code == 400 and r_after_code_replay.status_code == 401,
             )
 
-            # 9. Refresh token rotation & replay family revocation
+            # 9. Refresh token rotation, concurrent grace window & post-grace replay revocation
             code_2, verifier_2, _ = _complete_auth_code_flow(
                 client,
                 client_id=client_id,
@@ -486,6 +486,28 @@ def run_tests() -> int:
                 r_ref.status_code == 200 and rt2_new != rt2 and r_mcp_ref.status_code == 200,
             )
 
+            # 9a. Concurrent duplicate refresh by same client within grace window is idempotent
+            r_rt_grace = client.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": rt2},
+            )
+            r_mcp_after_grace = client.post(
+                "/mcp",
+                headers={"Authorization": f"Bearer {at2_new}", "Accept": "application/json, text/event-stream"},
+                json=_mcp_init_payload(),
+            )
+            check(
+                "concurrent refresh within grace returns same tokens",
+                r_rt_grace.status_code == 200
+                and r_rt_grace.json().get("access_token") == at2_new
+                and r_rt_grace.json().get("refresh_token") == rt2_new
+                and r_mcp_after_grace.status_code == 200,
+            )
+
+            # 9b. Replay AFTER grace window expires revokes entire grant family
+            rt2_hash = oauth_server._sha256_hex(rt2)
+            if rt2_hash in oauth_server._refresh_grace_cache:
+                oauth_server._refresh_grace_cache[rt2_hash]["expires_at"] = 0.0
             r_rt_replay = client.post(
                 "/oauth/token",
                 data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": rt2},
@@ -500,9 +522,95 @@ def run_tests() -> int:
                 data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": rt2_new},
             )
             check(
-                "refresh replay revokes entire grant family",
+                "post-grace refresh replay revokes grant family",
                 r_rt_replay.status_code == 400 and r_at2_dead.status_code == 401 and r_rt2_new_dead.status_code == 400,
             )
+
+            # 9c. Different client_id presenting used refresh token during grace still revokes
+            r_dcr_other = client.post(
+                "/oauth/register",
+                json={
+                    "client_name": "Other Client",
+                    "redirect_uris": [GEMINI_REDIRECT_URI],
+                    "token_endpoint_auth_method": "none",
+                },
+            )
+            other_cid = str(r_dcr_other.json().get("client_id") or "")
+            code_2b, verifier_2b, _ = _complete_auth_code_flow(
+                client,
+                client_id=client_id,
+                redirect_uri=GEMINI_REDIRECT_URI,
+                password="MyUltraSecretOAuthPass!2026",
+                totp_code=security.totp_code(totp_secret),
+                state="st_full_2b",
+            )
+            rt2b = client.post(
+                "/oauth/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "client_id": client_id,
+                    "code": code_2b,
+                    "redirect_uri": GEMINI_REDIRECT_URI,
+                    "code_verifier": verifier_2b,
+                },
+            ).json()["refresh_token"]
+            r_ref2b = client.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": rt2b},
+            )
+            at2b_new = r_ref2b.json()["access_token"]
+            r_cross_cli = client.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "client_id": other_cid, "refresh_token": rt2b},
+            )
+            r_at2b_dead = client.post(
+                "/mcp",
+                headers={"Authorization": f"Bearer {at2b_new}", "Accept": "application/json, text/event-stream"},
+                json=_mcp_init_payload(),
+            )
+            check(
+                "cross-client replay during grace revokes grant",
+                r_cross_cli.status_code == 400 and r_at2b_dead.status_code == 401,
+            )
+
+            # 9d. Non-rotating mode (auth.oauth_rotate_refresh_tokens=False) reuses refresh token
+            cfg.set_value("auth.oauth_rotate_refresh_tokens", False)
+            code_2c, verifier_2c, _ = _complete_auth_code_flow(
+                client,
+                client_id=client_id,
+                redirect_uri=GEMINI_REDIRECT_URI,
+                password="MyUltraSecretOAuthPass!2026",
+                totp_code=security.totp_code(totp_secret),
+                state="st_full_2c",
+            )
+            rt2c = client.post(
+                "/oauth/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "client_id": client_id,
+                    "code": code_2c,
+                    "redirect_uri": GEMINI_REDIRECT_URI,
+                    "code_verifier": verifier_2c,
+                },
+            ).json()["refresh_token"]
+            r_ref2c_1 = client.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": rt2c},
+            )
+            r_ref2c_2 = client.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": rt2c},
+            )
+            check(
+                "non-rotating refresh mode keeps refresh token",
+                r_ref2c_1.status_code == 200
+                and r_ref2c_2.status_code == 200
+                and r_ref2c_1.json().get("refresh_token") == rt2c
+                and r_ref2c_2.json().get("refresh_token") == rt2c
+                and r_ref2c_1.json().get("access_token") != r_ref2c_2.json().get("access_token"),
+            )
+            client.post("/oauth/revoke", data={"token": rt2c, "client_id": client_id})
+            cfg.set_value("auth.oauth_rotate_refresh_tokens", True)
 
             # 10. RFC 7009 revocation & Admin Dashboard OAuth API
             code_3, verifier_3, _ = _complete_auth_code_flow(
