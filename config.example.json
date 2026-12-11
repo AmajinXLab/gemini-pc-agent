@@ -22,7 +22,12 @@
   },
   "auth": {
     "enabled": true,
-    "token_file": "secret-token.txt"
+    "mode": "token",
+    "token_file": "secret-token.txt",
+    "public_base_url": "",
+    "oauth_access_ttl_seconds": 3600,
+    "oauth_refresh_ttl_seconds": 2592000,
+    "oauth_allowed_redirect_hosts": []
   },
   "admin": {
     "enabled": true,

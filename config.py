@@ -70,7 +70,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "auth": {
         "enabled": True,
+        "mode": "token",  # token | oauth
         "token_file": "secret-token.txt",
+        "public_base_url": "",
+        "oauth_access_ttl_seconds": 3600,
+        "oauth_refresh_ttl_seconds": 2592000,
+        "oauth_allowed_redirect_hosts": [],
     },
     "admin": {
         "enabled": True,
@@ -217,6 +222,28 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"tunnel.https_port must be one of 443, 8443, 10000 (got {https_port})")
     tunnel["https_port"] = https_port
     tunnel["force_overwrite"] = bool(tunnel.get("force_overwrite", False))
+
+    auth = cfg.setdefault("auth", {})
+    auth_mode = str(auth.get("mode", "token") or "token").strip().lower()
+    if auth_mode not in ("token", "oauth"):
+        auth_mode = "token"
+    auth["mode"] = auth_mode
+    auth["public_base_url"] = str(auth.get("public_base_url", "") or "").strip().rstrip("/")
+    try:
+        at_ttl = int(auth.get("oauth_access_ttl_seconds", 3600))
+    except (TypeError, ValueError):
+        at_ttl = 3600
+    auth["oauth_access_ttl_seconds"] = max(300, min(at_ttl, 86400))
+    try:
+        rt_ttl = int(auth.get("oauth_refresh_ttl_seconds", 2592000))
+    except (TypeError, ValueError):
+        rt_ttl = 2592000
+    auth["oauth_refresh_ttl_seconds"] = max(3600, min(rt_ttl, 365 * 86400))
+    raw_hosts = auth.get("oauth_allowed_redirect_hosts")
+    if isinstance(raw_hosts, list):
+        auth["oauth_allowed_redirect_hosts"] = [str(h).strip().lower() for h in raw_hosts if str(h).strip()]
+    else:
+        auth["oauth_allowed_redirect_hosts"] = []
 
     scope = cfg.setdefault("security", {}).setdefault("access_scope", {})
     mode = scope.get("mode")
