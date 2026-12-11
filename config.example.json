@@ -27,6 +27,8 @@
     "public_base_url": "",
     "oauth_access_ttl_seconds": 3600,
     "oauth_refresh_ttl_seconds": 2592000,
+    "oauth_refresh_grace_seconds": 60,
+    "oauth_rotate_refresh_tokens": true,
     "oauth_allowed_redirect_hosts": []
   },
   "admin": {

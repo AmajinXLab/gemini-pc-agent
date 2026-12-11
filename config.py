@@ -75,6 +75,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "public_base_url": "",
         "oauth_access_ttl_seconds": 3600,
         "oauth_refresh_ttl_seconds": 2592000,
+        "oauth_refresh_grace_seconds": 60,
+        "oauth_rotate_refresh_tokens": True,
         "oauth_allowed_redirect_hosts": [],
     },
     "admin": {
@@ -239,6 +241,16 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         rt_ttl = 2592000
     auth["oauth_refresh_ttl_seconds"] = max(3600, min(rt_ttl, 365 * 86400))
+    raw_grace = auth.get("oauth_refresh_grace_seconds", 60)
+    if isinstance(raw_grace, bool):
+        grace_s = 60
+    else:
+        try:
+            grace_s = int(raw_grace)
+        except (TypeError, ValueError):
+            grace_s = 60
+    auth["oauth_refresh_grace_seconds"] = max(0, min(grace_s, 300))
+    auth["oauth_rotate_refresh_tokens"] = bool(auth.get("oauth_rotate_refresh_tokens", True))
     raw_hosts = auth.get("oauth_allowed_redirect_hosts")
     if isinstance(raw_hosts, list):
         auth["oauth_allowed_redirect_hosts"] = [str(h).strip().lower() for h in raw_hosts if str(h).strip()]
