@@ -80,7 +80,7 @@ $AdminEnabled = $true
 $AdminPort = 8768
 $Expose = "public"
 $ForceOverwrite = $false
-$AuthMode = "token"
+$AuthMode = "oauth"
 if (Test-Path $ConfigFile) {
     try {
         $cfgJson = Get-Content $ConfigFile -Raw | ConvertFrom-Json
@@ -99,7 +99,7 @@ if (Test-Path $ConfigFile) {
         if ($null -ne $cfgJson.tunnel.force_overwrite) {
             $ForceOverwrite = [bool]$cfgJson.tunnel.force_overwrite
         }
-        if ($cfgJson.auth.mode -in @("token", "oauth")) {
+        if ($cfgJson.auth.mode -in @("oauth", "token")) {
             $AuthMode = [string]$cfgJson.auth.mode
         }
         if ($null -ne $cfgJson.admin.enabled) {

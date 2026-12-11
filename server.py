@@ -1468,7 +1468,7 @@ def build_app(*, auth_mode_override: str | None = None) -> Starlette:
     http_app = mcp.streamable_http_app()
     sse_app = mcp.sse_app()
     auth_mode = str(
-        auth_mode_override if auth_mode_override is not None else cfg.get("auth.mode", "token")
+        auth_mode_override if auth_mode_override is not None else cfg.get("auth.mode", "oauth")
     ).strip().lower()
     use_oauth = auth_mode == "oauth"
 
@@ -1530,7 +1530,7 @@ def build_app(*, auth_mode_override: str | None = None) -> Starlette:
 
 if __name__ == "__main__":
     app = build_app()
-    _active_auth_mode = str(cfg.get("auth.mode", "token") or "token").strip().lower()
+    _active_auth_mode = str(cfg.get("auth.mode", "oauth") or "oauth").strip().lower()
     _auth_banner = (
         "OAuth 2.1 (PKCE S256)"
         if _active_auth_mode == "oauth"

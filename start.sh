@@ -119,10 +119,10 @@ print(c["tunnel"]["mode"])
 print(c["tunnel"]["expose"])
 print(c["tunnel"].get("https_port", 443))
 print("1" if c["tunnel"].get("force_overwrite", False) else "0")
-print(c.get("auth", {}).get("mode", "token"))
-' 2>/dev/null || printf "8767\n8768\n1\ntailscale\npublic\n443\n0\ntoken\n"
+print(c.get("auth", {}).get("mode", "oauth"))
+' 2>/dev/null || printf "8767\n8768\n1\ntailscale\npublic\n443\n0\noauth\n"
   else
-    printf "8767\n8768\n1\ntailscale\npublic\n443\n0\ntoken\n"
+    printf "8767\n8768\n1\ntailscale\npublic\n443\n0\noauth\n"
   fi
 }
 
@@ -134,7 +134,7 @@ MODE="${MODE:-${CFG_LINES[3]:-tailscale}}"
 EXPOSE="${EXPOSE:-${CFG_LINES[4]:-public}}"
 HTTPS_PORT="${HTTPS_PORT:-${CFG_LINES[5]:-443}}"
 FORCE_OVERWRITE="${FORCE_OVERWRITE:-${CFG_LINES[6]:-0}}"
-AUTH_MODE="${AUTH_MODE:-${CFG_LINES[7]:-token}}"
+AUTH_MODE="${AUTH_MODE:-${CFG_LINES[7]:-oauth}}"
 
 case "$HTTPS_PORT" in
   443|8443|10000) ;;

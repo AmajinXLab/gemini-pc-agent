@@ -22,7 +22,7 @@
   },
   "auth": {
     "enabled": true,
-    "mode": "token",
+    "mode": "oauth",
     "token_file": "secret-token.txt",
     "public_base_url": "",
     "oauth_access_ttl_seconds": 3600,

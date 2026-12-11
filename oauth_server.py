@@ -317,7 +317,7 @@ def list_grants_summary() -> dict[str, Any]:
             for cid, c in store.get("clients", {}).items()
         ]
         return {
-            "auth_mode": str(cfg.get("auth.mode", "token")).lower(),
+            "auth_mode": str(cfg.get("auth.mode", "oauth")).lower(),
             "custom_password_set": has_custom_password(),
             "totp_required": _totp_is_active(),
             "grants": sorted(grants_out, key=lambda x: x.get("created_at", ""), reverse=True),
@@ -819,7 +819,10 @@ button{{flex:1;padding:10px 14px;border-radius:8px;border:1px solid transparent;
         status_code=status_code,
         headers={
             "X-Frame-Options": "DENY",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+            # Omit form-action: Chromium enforces form-action across post-submit 302 redirect chains
+            # (breaking OAuth redirects like oauth-redirect.googleusercontent.com -> gemini.google.com).
+            # Zero-JS + base-uri 'none' + frame-ancestors 'none' protects the static consent form.
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
             "Cache-Control": "no-store",
             "Pragma": "no-cache",
             "Referrer-Policy": "no-referrer",

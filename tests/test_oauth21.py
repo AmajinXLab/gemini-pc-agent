@@ -123,10 +123,20 @@ def run_tests() -> int:
     print("=== OAUTH 2.1 ISOLATED SUMMARY ===")
 
     with isolated_agent_sandbox(prefix=".gpa_oauth21_iso_") as env:
-        cfg.set_value("auth.mode", "oauth")
+        # 0. OAuth 2.1 is the default mode; static token is the secondary fallback
+        check(
+            "default auth.mode is oauth",
+            cfg.DEFAULT_CONFIG["auth"]["mode"] == "oauth" and cfg.get("auth.mode") == "oauth",
+            f"default={cfg.DEFAULT_CONFIG['auth']['mode']} loaded={cfg.get('auth.mode')}",
+        )
+        cfg.set_value("auth.mode", "token")
+        check("secondary auth.mode=token accepted", cfg.get("auth.mode") == "token", str(cfg.get("auth.mode")))
+        cfg.set_value("auth.mode", "invalid_mode")
+        check("invalid auth.mode falls back to oauth", cfg.get("auth.mode") == "oauth", str(cfg.get("auth.mode")))
+
         cfg.set_value("auth.public_base_url", PUBLIC_BASE)
 
-        app = mcp_server.build_app(auth_mode_override="oauth")
+        app = mcp_server.build_app()
         adm_app = admin.build_app()
         adm_hdr = {"Authorization": f"Bearer {env['fake_admin_token']}"}
         static_tok = env["fake_mcp_token"]
@@ -570,6 +580,21 @@ def run_tests() -> int:
             ok_store, _ = security.check_path_access(str(env["runtime"] / "oauth_store.json"), tool_name="read_file")
             ok_pw, _ = security.check_path_access(str(env["runtime"] / "oauth-password.txt"), tool_name="read_file")
             check("oauth_store.json & oauth-password.txt blocked", (not ok_store) and (not ok_pw))
+
+            # 12. Consent page CSP must not block cross-origin OAuth 302 redirect chains in Chromium
+            sample_page = oauth_server._render_consent_page(
+                client_name="Google",
+                client_id="gpa_cli_test",
+                redirect_uri=GEMINI_REDIRECT_URI,
+                scope="mcp:tools",
+                csrf_token="csrf_test",
+            )
+            csp = sample_page.headers.get("content-security-policy", "")
+            check(
+                "consent CSP allows OAuth redirect chain (no form-action)",
+                ("form-action" not in csp) and ("frame-ancestors 'none'" in csp) and ("base-uri 'none'" in csp),
+                csp,
+            )
 
     ok_delta, diffs = verify_zero_production_delta(HARNESS_ROOT, prod_before)
     check("zero production delta", ok_delta, f"diffs={diffs}")

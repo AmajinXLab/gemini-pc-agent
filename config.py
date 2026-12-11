@@ -70,7 +70,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "auth": {
         "enabled": True,
-        "mode": "token",  # token | oauth
+        "mode": "oauth",  # oauth (default) | token (secondary legacy fallback)
         "token_file": "secret-token.txt",
         "public_base_url": "",
         "oauth_access_ttl_seconds": 3600,
@@ -224,9 +224,9 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
     tunnel["force_overwrite"] = bool(tunnel.get("force_overwrite", False))
 
     auth = cfg.setdefault("auth", {})
-    auth_mode = str(auth.get("mode", "token") or "token").strip().lower()
-    if auth_mode not in ("token", "oauth"):
-        auth_mode = "token"
+    auth_mode = str(auth.get("mode", "oauth") or "oauth").strip().lower()
+    if auth_mode not in ("oauth", "token"):
+        auth_mode = "oauth"
     auth["mode"] = auth_mode
     auth["public_base_url"] = str(auth.get("public_base_url", "") or "").strip().rstrip("/")
     try:

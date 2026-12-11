@@ -61,6 +61,7 @@ def main() -> int:
         _check("A4: ensure_exists access_scope.mode=project", loaded["security"]["access_scope"]["mode"] == "project")
         _check("A5: ensure_exists allowed_projects=[]", loaded["security"]["access_scope"]["allowed_projects"] == [])
         _check("A6: ensure_exists tunnel.expose=private", loaded["tunnel"]["expose"] == "private")
+        _check("A6b: ensure_exists auth.mode=oauth (default)", loaded["auth"]["mode"] == "oauth")
 
         ex = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
         _check("A7: config.example.json version=2", ex.get("version") == 2)
@@ -69,6 +70,7 @@ def main() -> int:
         _check("A10: config.example.json access_scope.mode=project", ex["security"]["access_scope"]["mode"] == "project")
         _check("A11: config.example.json allowed_projects=[]", ex["security"]["access_scope"]["allowed_projects"] == [])
         _check("A12: config.example.json tunnel.expose=private", ex["tunnel"]["expose"] == "private")
+        _check("A12b: config.example.json auth.mode=oauth (default)", ex["auth"]["mode"] == "oauth")
 
         ps1_txt = (ROOT / "setup.ps1").read_text(encoding="utf-8")
         sh_bytes = (ROOT / "setup.sh").read_bytes()
