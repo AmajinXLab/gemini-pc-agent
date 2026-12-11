@@ -127,6 +127,7 @@ jobs:
             tests/test_platform_os.py \
             tests/test_tailscale_isolation.py \
             tests/test_process_supervisor.py \
+            tests/test_powershell_backtick_guard.py \
             tests/test_file_writing_compat.py \
             tests/test_linux_parity.py \
             tests/test_doctor.py \

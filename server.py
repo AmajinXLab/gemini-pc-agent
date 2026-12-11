@@ -349,6 +349,11 @@ async def run_command(
     If execution exceeds `server.sync_command_soft_timeout`, returns a tracked `job_id`
     and partial output cleanly while the command continues in the background.
 
+    Windows PowerShell note: PowerShell treats backtick (`) as an escape character inside
+    double-quoted strings ("..." and @"..."@). Never pass raw Markdown/inline-code backticks
+    inside PowerShell double quotes — use single-quoted literals ('...' or @'...'@), double
+    backticks (``), or write_file + --body-file / -F.
+
     Args:
         command: The command line to run.
         shell: Optional shell ("powershell"/"cmd" on Windows; "bash"/"sh" on Linux; empty = OS default).
