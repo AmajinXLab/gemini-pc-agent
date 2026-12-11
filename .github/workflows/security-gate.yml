@@ -148,6 +148,7 @@ jobs:
           if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
           for suite in \
             tests/test_auth.py \
+            tests/test_oauth21.py \
             tests/test_tools.py \
             tests/test_guardrails.py \
             tests/test_phase3.py \
