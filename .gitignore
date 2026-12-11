@@ -41,3 +41,11 @@ logs/server.pid
 logs/.graceful-stop-*
 config.json.backup_v1_*
 config.json.corrupt.*
+
+# Promo video build artifacts & dependencies
+promo-video/node_modules/
+promo-video/out/
+promo-video/.remotion/
+
+# Syncthing conflict files
+*.sync-conflict-*
