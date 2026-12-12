@@ -572,6 +572,7 @@ class ProcessSupervisor:
                 proc = await asyncio.create_subprocess_exec(
                     *job.argv,
                     cwd=job.cwd,
+                    stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     env=job.env,

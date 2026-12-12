@@ -239,7 +239,7 @@ def build_shell_argv(command: str, shell: str | None = None) -> tuple[list[str],
     if IS_WINDOWS:
         if req == "cmd":
             return ["cmd.exe", "/c", command], "cmd"
-        return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command], "powershell"
+        return ["powershell.exe", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-Command", command], "powershell"
 
     if req == "sh":
         return ["/bin/sh", "-c", command], "sh"
