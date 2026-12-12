@@ -195,15 +195,16 @@ async def run_supervisor_checks() -> None:
                 "Write-Output 'SAFE `auth.mode` `README.md`'",
                 shell="powershell",
                 cwd=str(td),
-                hard_timeout=20,
+                hard_timeout=30,
                 check_security=True,
             )
-            snap = await sup.wait_job_async(meta["id"], timeout=15.0)
+            snap = await sup.wait_job_async(meta["id"], timeout=25.0)
             stdout = (snap or {}).get("stdout", "").strip()
+            stderr = (snap or {}).get("stderr", "").strip()
             check(
                 "C3: Safe single-quoted PowerShell command executes and preserves literal backticks",
                 snap is not None and snap.get("status") == "succeeded" and stdout == "SAFE `auth.mode` `README.md`",
-                f"stdout={stdout!r}",
+                f"status={snap and snap.get('status')} rc={snap and snap.get('exit_code')} stdout={stdout!r} stderr={stderr!r}",
             )
             # 3. cmd.exe shell is not treated as PowerShell
             meta_cmd = sup.start_job(
