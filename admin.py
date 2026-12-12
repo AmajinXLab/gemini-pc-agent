@@ -99,7 +99,6 @@ RESTART_REQUIRED_PATHS = {
     "server.port",
     "tunnel.mode",
     "tunnel.target_port",
-    "tunnel.expose",
     "tunnel.https_port",
     "tunnel.force_overwrite",
     "admin.enabled",
@@ -646,6 +645,11 @@ async def api_config_put(request: Request) -> JSONResponse:
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
+    try:
+        watchdog.sync_runtime_from_config(base_dir=cfg.CONFIG_FILE.parent)
+    except OSError:
+        pass
+
     restart_keys = _diff_restart_keys(old_cfg, saved)
     _audit(
         "admin_config_update",
@@ -667,6 +671,10 @@ async def api_config_reset(request: Request) -> JSONResponse:
         return err
     old_cfg = cfg.load(force=True)
     saved = cfg.save(copy.deepcopy(cfg.DEFAULT_CONFIG))
+    try:
+        watchdog.sync_runtime_from_config(base_dir=cfg.CONFIG_FILE.parent)
+    except OSError:
+        pass
     restart_keys = _diff_restart_keys(old_cfg, saved)
     _audit("admin_config_reset", f"restart_required={bool(restart_keys)}")
     return JSONResponse(

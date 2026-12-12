@@ -417,7 +417,7 @@ def sync_runtime_from_config(base_dir: Path | None = None) -> dict:
     logs_dir.mkdir(parents=True, exist_ok=True)
     runtime_path = RUNTIME if base_dir is None else (logs_dir / "runtime.json")
 
-    c = cfg.load(force=True)
+    c = cfg.load(root / "config.json", force=True)
     srv = (c.get("server") or {}) if isinstance(c, dict) else {}
     tun = (c.get("tunnel") or {}) if isinstance(c, dict) else {}
     adm = (c.get("admin") or {}) if isinstance(c, dict) else {}
@@ -446,6 +446,65 @@ def sync_runtime_from_config(base_dir: Path | None = None) -> dict:
     }
     security._write_json_atomic(runtime_path, rt)
     return rt
+
+
+def _config_mtime() -> float | None:
+    """Return config.json mtime, or None if unavailable."""
+    try:
+        return cfg.CONFIG_FILE.stat().st_mtime
+    except OSError:
+        return None
+
+
+def reload_tunnel_config_if_changed(
+    last_mtime: float | None,
+    current: dict,
+) -> tuple[float | None, dict, bool]:
+    """Reload tunnel settings from config.json when its mtime changes.
+
+    Also refreshes logs/runtime.json via sync_runtime_from_config() so stale
+    startup values do not shadow live Dashboard updates (Issue #8).
+    """
+    mtime = _config_mtime()
+    if mtime is None or mtime == last_mtime:
+        return last_mtime, current, False
+
+    try:
+        rt = sync_runtime_from_config(base_dir=cfg.CONFIG_FILE.parent)
+    except OSError:
+        try:
+            loaded = cfg.load(cfg.CONFIG_FILE, force=True)
+            tun = (loaded.get("tunnel") or {}) if isinstance(loaded, dict) else {}
+            srv = (loaded.get("server") or {}) if isinstance(loaded, dict) else {}
+            rt = {
+                "expose": tun.get("expose", current.get("expose", "public")),
+                "https_port": tun.get("https_port", current.get("https_port", 443)),
+                "target": tun.get("target_port", srv.get("port", current.get("target", DEFAULT_PORT))),
+                "force_overwrite": tun.get("force_overwrite", current.get("force_overwrite", False)),
+            }
+        except Exception:
+            return mtime, current, False
+
+    raw_expose = str(rt.get("expose") or current.get("expose", "public")).strip().lower()
+    new_expose = raw_expose if raw_expose in ("public", "private") else str(current.get("expose", "public"))
+
+    try:
+        new_https_port = tsm.validate_https_port(rt.get("https_port", current.get("https_port", 443)))
+    except ValueError:
+        new_https_port = int(current.get("https_port", 443))
+
+    try:
+        new_target = int(rt.get("target") or current.get("target", DEFAULT_PORT))
+    except (TypeError, ValueError):
+        new_target = int(current.get("target", DEFAULT_PORT))
+
+    updated = {
+        "expose": new_expose,
+        "https_port": new_https_port,
+        "target": new_target,
+        "force_overwrite": bool(rt.get("force_overwrite", current.get("force_overwrite", False))),
+    }
+    return mtime, updated, updated != current
 
 
 def spawn_server(port: int, token: str = "") -> subprocess.Popen:
@@ -877,9 +936,34 @@ def main() -> int:
     last_maint = 0.0
     last_sched = 0.0
     ts_retry_after = 0.0
+    last_config_mtime = _config_mtime()
 
     while not _STOP_REQUESTED:
         try:
+            # --- Hot-reload tunnel settings if config.json changed ---
+            last_config_mtime, tun_cfg, tun_changed = reload_tunnel_config_if_changed(
+                last_config_mtime,
+                {
+                    "expose": expose,
+                    "https_port": https_port,
+                    "target": target,
+                    "force_overwrite": force_overwrite,
+                },
+            )
+            if tun_changed:
+                old_expose = expose
+                expose = tun_cfg["expose"]
+                https_port = tun_cfg["https_port"]
+                target = tun_cfg["target"]
+                force_overwrite = tun_cfg["force_overwrite"]
+                ts_retry_after = 0.0
+                log(
+                    f"reloaded tunnel config from config.json "
+                    f"(expose={old_expose}->{expose}, https_port={https_port}, "
+                    f"target={target}, force_overwrite={force_overwrite})"
+                )
+                write_state(target=target, https_port=https_port)
+
             # --- MCP server ---
             if server is None or server.poll() is not None:
                 if server is not None:
