@@ -8,7 +8,7 @@ An **MCP (Model Context Protocol) server + offline-first Local Admin Dashboard**
 
 ```
 Gemini Web (gemini.google.com)                 Your Browser (localhost ONLY)
-        │  HTTPS + Shared Secret                       │  http://127.0.0.1:8768
+        │  HTTPS + OAuth 2.1 (or Legacy Token)         │  http://127.0.0.1:8768
         ▼                                              ▼
 Tailscale Funnel / Serve (or Cloudflare)       Local Admin Dashboard (admin.py)
         │  → http://127.0.0.1:8767                     │  (admin-token.txt + CSRF + TOTP)
@@ -43,7 +43,7 @@ Windows 10/11 or Linux Desktop/Headless + External MCP Hub (mcp_servers.json)
   - **Per-Tool Policies**: `allow` / `ask` / `deny` (denied tools are dynamically hidden from `list_tools`).
   - **Live Approval Queue**: Tools set to `ask` pause and show an impact card in the Dashboard for 1-click Approve/Deny.
   - **Undo Stack + Diff Viewer**: Automatic snapshots before `write_file`/`edit_file`/`delete_path`/`move_path` with 1-click restore.
-  - **Hardening**: Separate MCP & Admin tokens, constant-time verification, CSRF protection, optional TOTP 2FA, sliding-window rate limiter, command regex denylist, shared secret & API-key pattern redaction/write-blocking across `memory_*`, `agent_bootstrap`, `prompt_*`, and shell stdout, plus **Emergency Kill**.
+  - **Hardening**: Default **OAuth 2.1 + PKCE S256** authentication (`auth.mode = "oauth"`) with RFC 9728/8414/7591/7009/9207/8707 support, dedicated PBKDF2 login password or `admin-token.txt` + optional TOTP 2FA consent page, strict Gemini redirect allowlist, and rotating refresh tokens with a configurable concurrent-refresh grace window (`auth.oauth_refresh_grace_seconds`, default `60s`) plus post-grace replay revocation; secondary legacy static-token fallback (`auth.mode = "token"`); separate MCP & Admin tokens, constant-time verification, CSRF protection, sliding-window rate limiter, command regex denylist, shared secret & API-key pattern redaction/write-blocking across `memory_*`, `agent_bootstrap`, `prompt_*`, and shell stdout, plus **Emergency Kill**.
 - **Offline-First Local Admin Dashboard (`http://127.0.0.1:8768`)**: Zero npm/CDN dependencies, **Update Notification Banner** (`GET /api/update/check`), **Dark & Light theme toggle**, **5-language switcher** (`English`, `Bahasa Indonesia`, `中文`, `日本語`, `Español`), configurable persistent login duration (`2h`–`30d`), SSE live status & audit log stream, CPU/RAM/Disk sparklines, Windows Autostart ON/OFF toggle, screenshot gallery, prompt library, persistent `memory.md` & `AGENT_RULES.md` editors, and local scheduled tasks.
 
 ---
@@ -111,7 +111,7 @@ Other modes:
 powershell -ExecutionPolicy Bypass -File .\start.ps1 -Mode cloudflare  # temporary trycloudflare URL
 powershell -ExecutionPolicy Bypass -File .\start.ps1 -Mode none        # local only (127.0.0.1:8767)
 ```
-Your full MCP URL (`https://<your-host>.ts.net/<TOKEN>/mcp`) is saved to `public-url.txt` and copied to your clipboard automatically.
+Your canonical MCP URL (`https://<your-host>.ts.net/mcp` in default OAuth 2.1 mode, or `https://<your-host>.ts.net/<TOKEN>/mcp` when `auth.mode` is set to `"token"`) is saved to `public-url.txt` and copied to your clipboard automatically.
 
 ### 4. Open Local Admin Dashboard
 Open **`http://127.0.0.1:8768`** in your browser and log in with the token in `admin-token.txt`.
@@ -119,7 +119,8 @@ From here you can toggle **Windows Autostart (ON/OFF)**, set **Access Scope** (`
 
 ### 5. Connect to Gemini Web
 1. Open `gemini.google.com` → **Settings** → **Connected Apps** → **Custom apps** → **Add a custom app**.
-2. Paste your MCP URL: `https://<your-host>.ts.net/<TOKEN>/mcp`
+2. **Default (OAuth 2.1 + PKCE `S256`)**: Paste your clean MCP URL: `https://<your-host>.ts.net/mcp` (no secret in the URL). Gemini discovers `/.well-known/oauth-protected-resource/mcp`, registers via `/oauth/register`, and opens your local PC Agent consent screen — sign in with your OAuth password (or `admin-token.txt` if no custom password is set via `POST /api/oauth/password`, plus TOTP 2FA if enabled) and click **Approve**.
+   - *Secondary fallback (Legacy Static Token)*: For MCP clients that do not support OAuth 2.1, set `"auth": { "mode": "token" }` in `config.json`, restart the agent, and use `https://<your-host>.ts.net/<TOKEN>/mcp`.
 3. Approve the connection — Gemini can now see and invoke your enabled PC tools.
 4. *(Recommended)* Import [gemini-web-skill/SKILL.md](gemini-web-skill/SKILL.md) into your Gemini Web Skill / Gem instructions so Gemini calls `agent_bootstrap` at session startup and uses `prompt_list` / `prompt_get` / `memory_*` reliably (see [gemini-web-verification.md](gemini-web-skill/references/gemini-web-verification.md)).
 

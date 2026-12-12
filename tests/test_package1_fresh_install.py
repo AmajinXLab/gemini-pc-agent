@@ -61,6 +61,7 @@ def main() -> int:
         _check("A4: ensure_exists access_scope.mode=project", loaded["security"]["access_scope"]["mode"] == "project")
         _check("A5: ensure_exists allowed_projects=[]", loaded["security"]["access_scope"]["allowed_projects"] == [])
         _check("A6: ensure_exists tunnel.expose=private", loaded["tunnel"]["expose"] == "private")
+        _check("A6b: ensure_exists auth.mode=oauth (default)", loaded["auth"]["mode"] == "oauth")
 
         ex = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
         _check("A7: config.example.json version=2", ex.get("version") == 2)
@@ -69,6 +70,7 @@ def main() -> int:
         _check("A10: config.example.json access_scope.mode=project", ex["security"]["access_scope"]["mode"] == "project")
         _check("A11: config.example.json allowed_projects=[]", ex["security"]["access_scope"]["allowed_projects"] == [])
         _check("A12: config.example.json tunnel.expose=private", ex["tunnel"]["expose"] == "private")
+        _check("A12b: config.example.json auth.mode=oauth (default)", ex["auth"]["mode"] == "oauth")
 
         ps1_txt = (ROOT / "setup.ps1").read_text(encoding="utf-8")
         sh_bytes = (ROOT / "setup.sh").read_bytes()
@@ -96,6 +98,14 @@ def main() -> int:
         _check("B3: ensure_exists keeps existing tunnel.expose", after["tunnel"]["expose"] == "public")
         _check("B4: setup.ps1 preserves existing config & tokens", "already exists (kept intact)" in ps1_txt and "Test-Path (Join-Path $Root \"secret-token.txt\")" in ps1_txt)
         _check("B5: setup.sh preserves existing config & tokens", "already exists (kept intact)" in sh_txt and "[[ ! -f \"$ROOT/secret-token.txt\" ]]" in sh_txt)
+
+        legacy_cfg_path = tmp / "legacy_config.json"
+        legacy_cfg_path.write_text(
+            json.dumps({"version": 2, "auth": {"enabled": True, "token_file": "secret-token.txt"}}),
+            encoding="utf-8",
+        )
+        legacy_loaded = cfg.load(legacy_cfg_path, force=True)
+        _check("B6: legacy config without auth.mode preserves token mode", legacy_loaded["auth"]["mode"] == "token")
 
         # --- C. Safe Coding Profile & Workspace Conditions ---
         print("\n[C] Safe Coding Profile & Workspace Conditions")
