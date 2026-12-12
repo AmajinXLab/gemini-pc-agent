@@ -1,5 +1,18 @@
 # Changelog — Gemini PC Agent
 
+## [1.7.0] — 2026-12-12
+
+### OAuth 2.1 + PKCE `S256` Authentication (`#4`, `#5`)
+- `oauth_server.py`, `server.py`, `admin.py`, `config.py`, `config.example.json`, `security.py`, `start.ps1`, `start.sh`, `README.md`, `tests/test_oauth21.py`: added standards-compliant **OAuth 2.1 + PKCE `S256`** authentication (`RFC 9728`, `RFC 8414`, `RFC 7591`, `RFC 9207`, `RFC 8707`, `RFC 7009`) as the default for new installations (`auth.mode = "oauth"`), featuring a zero-JS consent UI (PBKDF2-SHA256 login password or `admin-token.txt` + optional TOTP 2FA), rotating refresh tokens with concurrent-refresh grace and post-grace replay revocation, Admin OAuth grant/password management APIs, and Emergency Kill token revocation.
+- `config.py`, `start.ps1`, `tests/test_package1_fresh_install.py`: added backward-compatible upgrade handling so existing pre-`v1.7.0` `config.json` files (containing `auth.token_file` without `auth.mode`) automatically preserve `auth.mode = "token"` without breaking existing static-token MCP connections.
+
+### PowerShell Backtick Corruption Guard (`#6`, `#7`)
+- `platform_os.py`, `process_supervisor.py`, `server.py`, `tools/jobs.py`, `agent_brain.py`, `gemini-web-skill/SKILL.md`, `tests/test_powershell_backtick_guard.py`: added a quote-aware PowerShell pre-execution lexer (`detect_powershell_backtick_risk`) and `ProcessSupervisor` enforcement to block unescaped Markdown inline-code spans and fenced code blocks inside double-quoted strings (`"..."`) and expandable here-strings (`@"..."@`), paired with proactive agent quoting guidance.
+
+### Watchdog Hot-Reload & Windows Subprocess Stability (`#8`)
+- `admin.py`, `watchdog.py`, `tests/test_tailscale_isolation.py`: synced `logs/runtime.json` on Dashboard config save/reset, removed `tunnel.expose` from `RESTART_REQUIRED_PATHS`, and added `config.json` mtime-based hot-reloading in `watchdog.py` so `tunnel.expose` changes (`private` ↔ `public`) reconcile immediately without reverting Tailscale Funnel.
+- `process_supervisor.py`, `platform_os.py`: prevented Windows PowerShell `stdin` hangs (`stdin=asyncio.subprocess.DEVNULL`, `-InputFormat None`) and preserved `PSMODULEPATH`, `APPDATA`, and `LOCALAPPDATA` in `filter_subprocess_env()`.
+
 ## [1.6.1] — 2026-12-10
 
 ### Bug Fixes
