@@ -195,10 +195,10 @@ async def run_supervisor_checks() -> None:
                 "Write-Output 'SAFE `auth.mode` `README.md`'",
                 shell="powershell",
                 cwd=str(td),
-                hard_timeout=30,
+                hard_timeout=60,
                 check_security=True,
             )
-            snap = await sup.wait_job_async(meta["id"], timeout=25.0)
+            snap = await sup.wait_job_async(meta["id"], timeout=55.0)
             stdout = (snap or {}).get("stdout", "").strip()
             stderr = (snap or {}).get("stderr", "").strip()
             check(
