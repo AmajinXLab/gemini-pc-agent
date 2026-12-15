@@ -59,6 +59,7 @@ import profiles as profiles_mod
 import security
 import tailscale_manager as tsm
 import watchdog
+import gemini_team
 from tools import jobs as jobs_mod
 from tools import mcp_bridge as mcp_bridge_mod
 
@@ -1298,6 +1299,46 @@ async def api_tasks_get(request: Request) -> JSONResponse:
     return JSONResponse({"items": items if isinstance(items, list) else []})
 
 
+async def api_gemini_team_get(request: Request) -> JSONResponse:
+    err = _require_auth(request)
+    if err:
+        return err
+    return JSONResponse(await asyncio.to_thread(gemini_team.status, request.query_params.get("refresh") == "1"))
+
+
+async def api_gemini_team_post(request: Request) -> JSONResponse:
+    err = _require_auth(request, mutating=True)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    title = str(body.get("title", "")).strip()
+    prompt = str(body.get("prompt", "")).strip()
+    if not title or not prompt:
+        return JSONResponse({"error": "Judul dan permintaan harus diisi."}, status_code=400)
+    if len(title) > 120 or len(prompt) > 12000:
+        return JSONResponse({"error": "Judul maksimal 120 karakter dan permintaan maksimal 12.000 karakter."}, status_code=400)
+    try:
+        task = gemini_team.create_task(title, prompt)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    _audit("gemini_team_task_add", f"id={task['id']} title={title!r}")
+    return JSONResponse({"ok": True, "task": task}, status_code=201)
+
+
+async def api_gemini_team_cancel(request: Request) -> JSONResponse:
+    err = _require_auth(request, mutating=True)
+    if err:
+        return err
+    task_id = str(request.path_params.get("task_id", ""))
+    if not gemini_team.cancel_task(task_id):
+        return JSONResponse({"error": "Tugas tidak berjalan atau tidak ditemukan."}, status_code=409)
+    _audit("gemini_team_task_cancel", f"id={task_id}")
+    return JSONResponse({"ok": True})
+
+
 async def api_tasks_post(request: Request) -> JSONResponse:
     err = _require_auth(request, mutating=True)
     if err:
@@ -2095,6 +2136,9 @@ def build_app():
         Route("/api/shots/{filename:str}", api_shots_get, methods=["GET"]),
         Route("/api/shots/{filename:str}", api_shots_delete, methods=["DELETE"]),
         Route("/api/tasks", api_tasks_get, methods=["GET"]),
+        Route("/api/gemini-team", api_gemini_team_get, methods=["GET"]),
+        Route("/api/gemini-team", api_gemini_team_post, methods=["POST"]),
+        Route("/api/gemini-team/{task_id:str}/cancel", api_gemini_team_cancel, methods=["POST"]),
         Route("/api/tasks", api_tasks_post, methods=["POST"]),
         Route("/api/tasks/{task_id:str}", api_tasks_delete, methods=["DELETE"]),
         Route("/api/tasks/{task_id:str}/run", api_tasks_run, methods=["POST"]),
