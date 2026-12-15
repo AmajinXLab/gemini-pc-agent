@@ -20,6 +20,8 @@
     logTimer: null,
     logFetching: false,
     lastSysLogText: "",
+    geminiTeamTimer: null,
+    geminiTeamLoading: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1396,6 +1398,401 @@
     }
   }
 
+  // ===== Tim Gemini: ruang kerja tiga akun =====
+  const TEAM_STAGES = [
+    { key: "Arsitek", role: "Arsitek", label: "Rencana", short: "Rencana" },
+    { key: "Eksekutor", role: "Eksekutor", label: "Hasil kerja", short: "Kerja" },
+    { key: "Penguji", role: "Penguji", label: "Laporan QA", short: "Uji" },
+    { key: "Keputusan Arsitek", role: "Arsitek", label: "Putusan", short: "Putusan" },
+    { key: "Perbaikan Eksekutor", role: "Eksekutor", label: "Revisi", short: "Revisi" },
+    { key: "Uji Ulang Penguji", role: "Penguji", label: "Uji ulang", short: "Uji ulang" },
+    { key: "Keputusan Akhir Arsitek", role: "Arsitek", label: "Putusan akhir", short: "Putusan akhir" },
+  ];
+  const TEAM_STAGE_ORDER = TEAM_STAGES.map((s) => s.key);
+  const GT_ACTIVE = ["queued", "running", "cancelling"];
+  const GT_LONG_LINES = 28;
+  const gt = { tasks: [], accounts: [], browser: "", browserError: "", selected: null, error: "", loaded: false, open: new Set(), sideSig: "", stepSig: "", threadSig: "", announced: "" };
+
+  function gtEl(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function gtDuration(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return `${s} dtk`;
+    const m = Math.floor(s / 60);
+    return m < 60 ? `${m} mnt ${s % 60} dtk` : `${Math.floor(m / 60)} jam ${m % 60} mnt`;
+  }
+  function gtAgo(iso) {
+    const t = Date.parse(iso);
+    if (!t) return "";
+    const s = (Date.now() - t) / 1000;
+    if (s < 60) return "baru saja";
+    if (s < 3600) return `${Math.floor(s / 60)} mnt lalu`;
+    if (s < 86400) return `${Math.floor(s / 3600)} jam lalu`;
+    return new Date(t).toLocaleDateString("id-ID", { day: "numeric", month: "short" });
+  }
+  function gtStageMeta(key) { return TEAM_STAGES.find((s) => s.key === key) || { key, role: key, label: "", short: key }; }
+  function gtStatus(task) {
+    if (task.status === "completed") return task.decision === "LULUS" ? { text: "Lulus", tone: "ok" } : { text: "Perlu perbaikan", tone: "warn" };
+    if (task.status === "error") return { text: "Gagal", tone: "bad" };
+    if (task.status === "cancelled") return { text: "Dibatalkan", tone: "" };
+    if (task.status === "cancelling") return { text: "Membatalkan", tone: "" };
+    if (task.status === "queued") return { text: "Antre", tone: "" };
+    return { text: "Berjalan", tone: "" };
+  }
+  function gtVerdict(text) {
+    const m = /PUTUSAN(?:\s+QA)?\s*:\s*(LULUS|PERLU PERBAIKAN|GAGAL)/i.exec(text || "");
+    if (!m) return null;
+    const v = m[1].toUpperCase();
+    return v === "LULUS" ? { text: "Lulus", tone: "ok" } : { text: v === "GAGAL" ? "Gagal" : "Perlu perbaikan", tone: v === "GAGAL" ? "bad" : "warn" };
+  }
+  function gtSelectedTask() { return gt.tasks.find((t) => t.id === gt.selected) || null; }
+  function gtBusy() { return gt.tasks.some((t) => GT_ACTIVE.includes(t.status)); }
+  function gtAccount(role) { return gt.accounts.find((a) => a.role === role); }
+
+  // Teks jawaban Gemini berisi daftar, tabel (tab) dan rumus $$...$$; ditampilkan sebagai elemen, bukan HTML mentah.
+  function gtBody(text) {
+    const box = gtEl("div", "gt-body");
+    const lines = String(text || "").replace(/\r/g, "").replace(/^(\s*\d+[.)])[ \t]*\n+(?=\S)/gm, "$1 ").split("\n");
+    const isBullet = (l) => /^\s*[-*•]\s+/.test(l);
+    const isNumber = (l) => /^\s*\d+[.)]\s+/.test(l);
+    const isFormula = (l) => /^\s*\$\$[\s\S]+\$\$\s*$/.test(l);
+    const isBlock = (l) => !l.trim() || isBullet(l) || isNumber(l) || isFormula(l) || l.includes("\t");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const t = line.trim();
+      if (!t) { i++; continue; }
+      if (isFormula(line)) {
+        const f = gtEl("div", "gt-formula");
+        f.append(gtEl("span", "gt-formula-label", "Rumus (LaTeX)"), gtEl("code", "", t.replace(/^\$\$|\$\$$/g, "").trim()));
+        box.appendChild(f);
+        i++;
+      } else if (line.includes("\t")) {
+        const rows = [];
+        while (i < lines.length && lines[i].includes("\t")) rows.push(lines[i++].split("\t").map((c) => c.trim()));
+        const cols = Math.max(...rows.map((r) => r.length));
+        const wrap = gtEl("div", "gt-tablewrap");
+        const table = gtEl("table", "gt-table");
+        rows.forEach((r, n) => {
+          const tr = gtEl("tr");
+          for (let c = 0; c < cols; c++) tr.appendChild(gtEl(n === 0 && rows.length > 1 ? "th" : "td", "", r[c] || ""));
+          table.appendChild(tr);
+        });
+        wrap.appendChild(table);
+        box.appendChild(wrap);
+      } else if (isBullet(line) || isNumber(line)) {
+        const ordered = isNumber(line);
+        const list = gtEl(ordered ? "ol" : "ul");
+        while (i < lines.length) {
+          let j = i;
+          while (j < lines.length && !lines[j].trim()) j++;
+          if (j >= lines.length || !(ordered ? isNumber(lines[j]) : isBullet(lines[j]))) break;
+          const li = gtEl("li", "", lines[j].replace(ordered ? /^\s*\d+[.)]\s+/ : /^\s*[-*•]\s+/, "").trim());
+          if (ordered) li.value = parseInt(lines[j], 10);
+          list.appendChild(li);
+          i = j + 1;
+        }
+        box.appendChild(list);
+      } else if (/^[A-Z][A-Z0-9 /&,()-]{2,40}$/.test(t)) {
+        box.appendChild(gtEl("h4", "", t));
+        i++;
+      } else {
+        const para = [];
+        while (i < lines.length && !isBlock(lines[i])) para.push(lines[i++].trim());
+        box.appendChild(gtEl("p", "", para.join("\n")));
+      }
+    }
+    return box;
+  }
+
+  function gtNotice(title, text, tone, actionLabel, action) {
+    const n = gtEl("div", `gt-notice${tone ? " " + tone : ""}`);
+    n.append(gtEl("p", "gt-notice-title", title), gtEl("p", "gt-notice-text", text));
+    if (actionLabel) {
+      const b = gtEl("button", "btn-mini", actionLabel);
+      b.type = "button";
+      b.addEventListener("click", action);
+      n.appendChild(b);
+    }
+    return n;
+  }
+
+  function gtTurn(task, key) {
+    const meta = gtStageMeta(key);
+    const text = task.outputs[key];
+    const turn = gtEl("article", "gt-turn");
+    turn.setAttribute("aria-label", `${meta.role}, ${meta.label}`);
+    const head = gtEl("div", "gt-turn-head");
+    head.append(gtEl("span", "gt-turn-role", meta.role), gtEl("span", "gt-turn-label", meta.label));
+    const verdict = ["Penguji", "Keputusan Arsitek", "Uji Ulang Penguji", "Keputusan Akhir Arsitek"].includes(key) ? gtVerdict(text) : null;
+    if (verdict) head.appendChild(gtEl("span", `gt-chip ${verdict.tone}`, verdict.text));
+    const tools = gtEl("span", "gt-turn-tools");
+    const copy = gtEl("button", "btn-mini", "Salin");
+    copy.type = "button";
+    copy.setAttribute("aria-label", `Salin jawaban ${meta.role}, ${meta.label}`);
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(text); showToast("Jawaban disalin."); } catch (e) { showToast("Tidak bisa menyalin. Pilih teksnya lalu salin manual."); }
+    });
+    tools.appendChild(copy);
+    head.appendChild(tools);
+    turn.appendChild(head);
+    const body = gtBody(text);
+    const id = `${task.id}:${key}`;
+    const long = text.split("\n").length > GT_LONG_LINES || text.length > 2600;
+    if (long && !gt.open.has(id)) body.classList.add("gt-clip");
+    turn.appendChild(body);
+    if (long) {
+      const more = gtEl("button", "btn-mini gt-more", gt.open.has(id) ? "Ringkas" : "Tampilkan semuanya");
+      more.type = "button";
+      more.setAttribute("aria-expanded", gt.open.has(id) ? "true" : "false");
+      more.addEventListener("click", () => {
+        if (gt.open.has(id)) gt.open.delete(id); else gt.open.add(id);
+        renderGtThread(true);
+      });
+      turn.appendChild(more);
+    }
+    return turn;
+  }
+
+  function renderGtThread(keepScroll) {
+    const root = $("gtThread");
+    const task = gtSelectedTask();
+    const nearBottom = root.scrollHeight - root.scrollTop - root.clientHeight < 90;
+    const sameTask = root.dataset.task === (task ? task.id : "");
+    const top = root.scrollTop;
+    const col = gtEl("div", "gt-col");
+    if (gt.error) col.appendChild(gtNotice("Status tidak bisa dimuat", `${gt.error}. Layanan admin atau Orca mungkin sedang sibuk. Tugas yang sudah tersimpan tidak hilang.`, "bad", "Coba lagi", () => loadGeminiTeam(true)));
+    if (!gt.loaded) {
+      col.appendChild(gtEl("p", "gt-side-empty", "Memuat tugas…"));
+    } else if (!task && !gt.error) {
+      col.appendChild(gtNotice("Belum ada tugas", "Tulis permintaan di kotak bawah. Arsitek menyusun rencana dan kriteria selesai, Eksekutor mengerjakan, Penguji mencoba merusaknya dan melapor dengan bukti, lalu Arsitek memutuskan lulus atau belum.", "", null, null));
+    } else if (task) {
+      const user = gtEl("div", "gt-user");
+      user.append(gtEl("div", "gt-user-bubble", task.prompt || task.title), gtEl("div", "gt-user-meta", `Anda · ${gtAgo(task.created_at)}`));
+      col.appendChild(user);
+      const out = task.outputs || {};
+      task.outputs = out;
+      for (const key of TEAM_STAGE_ORDER) if (out[key]) col.appendChild(gtTurn(task, key));
+      const failedKey = TEAM_STAGE_ORDER.find((k) => !out[k] && (k !== "Perbaikan Eksekutor" && k !== "Uji Ulang Penguji" && k !== "Keputusan Akhir Arsitek" || task.stage === k));
+      if (GT_ACTIVE.includes(task.status) && !out[task.stage]) {
+        const meta = gtStageMeta(task.stage);
+        const acct = gtAccount(meta.role);
+        const p = gtEl("div", "gt-pending", `${meta.role} sedang mengerjakan (${meta.label.toLowerCase()})${acct ? ` di akun ${acct.account}` : ""}. Jawaban muncul di sini begitu selesai.`);
+        col.appendChild(p);
+      }
+      const saved = Object.keys(out).length ? "Jawaban dari tahap yang sudah selesai tetap tersimpan di atas." : "Belum ada jawaban yang masuk.";
+      if (task.status === "error") {
+        const where = failedKey ? gtStageMeta(failedKey) : null;
+        col.appendChild(gtNotice(where ? `Gagal di tahap ${where.role.toLowerCase()} (${where.label.toLowerCase()})` : "Tugas gagal", `${task.error || "Penyebab tidak tercatat."} ${saved}`, "bad", "Ulangi tugas ini", () => gtSubmit(task.prompt)));
+      } else if (task.status === "cancelled") {
+        col.appendChild(gtNotice("Tugas dibatalkan", saved, "", "Ulangi tugas ini", () => gtSubmit(task.prompt)));
+      } else if (task.status === "completed") {
+        const done = gtEl("div", "gt-done");
+        const took = gtDuration(Date.parse(task.updated_at) - Date.parse(task.created_at));
+        const st = gtStatus(task);
+        done.append(document.createTextNode(`Selesai dalam ${took}. Putusan akhir: ${st.text}.`));
+        if (task.decision !== "LULUS") {
+          const again = gtEl("button", "btn-mini", "Ulangi tugas ini");
+          again.type = "button";
+          again.addEventListener("click", () => gtSubmit(task.prompt));
+          done.appendChild(again);
+        }
+        col.appendChild(done);
+      }
+    }
+    root.replaceChildren(col);
+    root.dataset.task = task ? task.id : "";
+    root.scrollTop = (nearBottom || !sameTask) && !keepScroll ? root.scrollHeight : top;
+  }
+
+  function renderGtHead() {
+    const task = gtSelectedTask();
+    const chip = $("gtChip");
+    $("gtTitle").textContent = task ? task.title : "Tim Gemini";
+    $("gtCancel").classList.toggle("hidden", !(task && task.status === "running"));
+    if (!task) { chip.classList.add("hidden"); $("gtSteps").classList.add("hidden"); return; }
+    const st = gtStatus(task);
+    let label = st.text;
+    if (GT_ACTIVE.includes(task.status)) label += ` ${gtDuration(Date.now() - Date.parse(task.created_at))}`;
+    chip.className = `gt-chip ${st.tone}`;
+    chip.textContent = label;
+    const out = task.outputs || {};
+    const revised = ["Perbaikan Eksekutor", "Uji Ulang Penguji", "Keputusan Akhir Arsitek"].some((k) => out[k] || task.stage === k);
+    const keys = revised ? TEAM_STAGE_ORDER : TEAM_STAGE_ORDER.slice(0, 4);
+    const failed = task.status === "error" ? keys.find((k) => !out[k]) : null;
+    const sig = JSON.stringify([task.id, task.status, task.stage, keys.filter((k) => out[k])]);
+    if (sig === gt.stepSig) return;
+    gt.stepSig = sig;
+    const ol = $("gtSteps");
+    ol.replaceChildren();
+    for (const k of keys) {
+      const state = out[k] ? "done" : (k === failed ? "fail" : (task.stage === k && GT_ACTIVE.includes(task.status) ? "now" : "wait"));
+      const li = gtEl("li", state);
+      li.append(document.createTextNode(`${{ done: "✓", now: "●", fail: "✕", wait: "○" }[state]} ${gtStageMeta(k).short}`));
+      li.appendChild(gtEl("span", "gt-sr", ` ${{ done: "selesai", now: "sedang berjalan", fail: "gagal", wait: "menunggu" }[state]}`));
+      ol.appendChild(li);
+    }
+    ol.classList.remove("hidden");
+  }
+
+  function renderGtSide() {
+    const list = $("gtList");
+    list.replaceChildren();
+    if (!gt.loaded) list.appendChild(gtEl("p", "gt-side-empty", "Memuat…"));
+    else if (!gt.tasks.length) list.appendChild(gtEl("p", "gt-side-empty", "Belum ada tugas."));
+    for (const task of gt.tasks) {
+      const b = gtEl("button", "gt-item");
+      b.type = "button";
+      if (task.id === gt.selected) b.setAttribute("aria-current", "true");
+      const st = gtStatus(task);
+      const meta = GT_ACTIVE.includes(task.status) ? `${st.text} · ${gtStageMeta(task.stage).short}` : `${st.text} · ${gtAgo(task.updated_at)}`;
+      b.append(gtEl("span", "gt-item-title", task.title), gtEl("span", "gt-item-meta", meta));
+      b.addEventListener("click", () => {
+        gt.selected = task.id;
+        $("geminiTeam").classList.remove("side-open");
+        $("gtSideToggle").setAttribute("aria-expanded", "false");
+        gt.sideSig = "";
+        gt.stepSig = "";
+        renderGeminiTeam();
+      });
+      list.appendChild(b);
+    }
+    const box = $("geminiTeamAccounts");
+    box.replaceChildren();
+    if (gt.browser === "unconfigured") {
+      box.appendChild(gtNotice("Akun belum dikonfigurasi", gt.browserError || "Berkas gemini_team_config.json belum ada.", "bad", null, null));
+    }
+    if (gt.browser === "disconnected") {
+      box.appendChild(gtNotice("Status akun belum terbaca", `${gt.browserError || "Orca tidak menjawab."} Status terakhir yang diketahui tetap ditampilkan. Tekan Perbarui untuk mencoba lagi.`, "bad", null, null));
+    }
+    for (const a of gt.accounts) {
+      const row = gtEl("div", "gt-acct");
+      const role = String(a.label || a.role).split(" · ")[0];
+      const top = gtEl("div", "gt-acct-top");
+      const dot = gtEl("span", `gt-dot ${a.available === false ? "bad" : (a.open ? "ok" : "")}`);
+      dot.setAttribute("aria-hidden", "true");
+      top.append(dot, gtEl("strong", "", role), gtEl("span", "gt-acct-state", a.available === false ? "Profil tidak ditemukan" : (a.available === null ? "Belum diketahui" : (a.open ? "Tab terbuka" : "Siap"))));
+      row.appendChild(top);
+      row.appendChild(gtEl("div", "gt-acct-mail", a.account));
+      box.appendChild(row);
+    }
+  }
+
+  function renderGtCompose() {
+    const busy = gtBusy();
+    const text = $("geminiTeamPrompt").value;
+    const unconfigured = gt.browser === "unconfigured";
+    $("geminiTeamSubmit").disabled = busy || unconfigured || !text.trim();
+    $("gtNote").textContent = unconfigured ? "Akun Gemini belum dikonfigurasi. Lihat panel Akun Gemini di kiri." : busy ? "Satu tugas sedang berjalan. Tunggu selesai atau batalkan dulu." : `Ctrl+Enter untuk kirim · ${text.length.toLocaleString("id-ID")} / 12.000`;
+  }
+
+  function renderGeminiTeam() {
+    if (!gt.tasks.some((t) => t.id === gt.selected)) {
+      const pick = gt.tasks.find((t) => GT_ACTIVE.includes(t.status)) || gt.tasks[0];
+      gt.selected = pick ? pick.id : null;
+    }
+    const task = gtSelectedTask();
+    const sideSig = JSON.stringify([gt.loaded, gt.selected, gt.browser, gt.browserError, gt.tasks.map((t) => [t.id, t.status, t.stage, t.decision, t.title, gtAgo(t.updated_at)]), gt.accounts.map((a) => [a.role, a.available, a.open])]);
+    if (sideSig !== gt.sideSig) { gt.sideSig = sideSig; renderGtSide(); }
+    renderGtHead();
+    const threadSig = JSON.stringify([gt.loaded, gt.error, gt.selected, task && [task.status, task.stage, task.updated_at, task.error, Object.keys(task.outputs || {}).length], gt.accounts.map((a) => a.account)]);
+    if (threadSig !== gt.threadSig) { gt.threadSig = threadSig; renderGtThread(false); }
+    renderGtCompose();
+    const note = task ? (task.status === "completed" ? `Tugas selesai: ${gtStatus(task).text}` : (GT_ACTIVE.includes(task.status) ? `Tahap ${task.stage} berjalan` : "")) : "";
+    if (note && note !== gt.announced) { gt.announced = note; $("gtLive").textContent = note; }
+  }
+
+  async function loadGeminiTeam(force) {
+    if (state.geminiTeamLoading) return;
+    state.geminiTeamLoading = true;
+    try {
+      const r = await api(force === true ? "/api/gemini-team?refresh=1" : "/api/gemini-team");
+      const d = await r.json();
+      gt.accounts = d.accounts || [];
+      gt.browser = d.browser || "";
+      gt.browserError = d.error || "";
+      gt.tasks = d.tasks || [];
+      gt.error = "";
+    } catch (err) {
+      if (err.message !== "unauthorized") gt.error = err.message;
+    } finally {
+      gt.loaded = true;
+      state.geminiTeamLoading = false;
+    }
+    renderGeminiTeam();
+  }
+
+  async function gtSubmit(promptText) {
+    const text = String(promptText || "").trim();
+    if (!text || gtBusy()) return;
+    const first = text.split("\n")[0].trim();
+    const title = first.length > 60 ? `${first.slice(0, 57).trimEnd()}…` : first;
+    $("geminiTeamSubmit").disabled = true;
+    try {
+      const r = await api("/api/gemini-team", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, prompt: text }),
+      });
+      const d = await r.json();
+      if (!r.ok) { showToast(d.error || `Gagal (${r.status})`); return; }
+      if ($("geminiTeamPrompt").value.trim() === text) { $("geminiTeamPrompt").value = ""; $("geminiTeamPrompt").style.height = ""; }
+      gt.selected = d.task.id;
+      gt.threadSig = "";
+      gt.sideSig = "";
+      gt.stepSig = "";
+      await loadGeminiTeam();
+    } catch (err) {
+      if (err.message !== "unauthorized") showToast(`Tidak dapat memulai tugas: ${err.message}`);
+    } finally {
+      renderGtCompose();
+    }
+  }
+
+  function initGeminiTeamUi() {
+    const form = $("geminiTeamForm");
+    if (!form) return;
+    const area = $("geminiTeamPrompt");
+    form.addEventListener("submit", (ev) => { ev.preventDefault(); gtSubmit(area.value); });
+    area.addEventListener("input", () => {
+      area.style.height = "auto";
+      area.style.height = `${Math.min(area.scrollHeight, 220)}px`;
+      renderGtCompose();
+    });
+    area.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); form.requestSubmit(); }
+    });
+    $("geminiTeamRefreshBtn").addEventListener("click", () => loadGeminiTeam(true));
+    $("gtSideToggle").addEventListener("click", () => {
+      const open = $("geminiTeam").classList.toggle("side-open");
+      $("gtSideToggle").setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    $("gtCancel").addEventListener("click", async () => {
+      const task = gtSelectedTask();
+      if (!task) return;
+      try {
+        const r = await api(`/api/gemini-team/${encodeURIComponent(task.id)}/cancel`, { method: "POST" });
+        const d = await r.json();
+        if (!r.ok) showToast(d.error || "Tugas tidak dapat dibatalkan.");
+        else showToast("Pembatalan diminta. Tahap yang sedang berjalan dihentikan setelah jawabannya masuk.");
+      } catch (err) {
+        if (err.message !== "unauthorized") showToast(`Gagal membatalkan: ${err.message}`);
+      }
+      await loadGeminiTeam();
+    });
+    renderGeminiTeam();
+  }
+
+  function startGeminiTeamPolling() {
+    if (state.geminiTeamTimer) clearInterval(state.geminiTeamTimer);
+    loadGeminiTeam();
+    state.geminiTeamTimer = setInterval(() => loadGeminiTeam(), 6000);
+  }
+
   async function loadMcpExternal() {
     const r = await api("/api/mcp-servers");
     const data = await r.json();
@@ -1532,6 +1929,8 @@
     } else if (group === "workspace") {
       if (subtab === "prompts") { loadPrompts(); loadMemory(); loadAgentRules(); }
       if (subtab === "tasks") loadTasks();
+      if (subtab === "gemini-team") startGeminiTeamPolling();
+      else if (state.geminiTeamTimer) { clearInterval(state.geminiTeamTimer); state.geminiTeamTimer = null; }
       if (subtab === "gallery") { loadShots(); loadJobs(); loadRecentCommands(); }
     } else if (group === "logs") {
       if (subtab === "system") {
@@ -2029,6 +2428,8 @@
     const d = await r.json();
     showToast(r.ok ? `Exported ${d.count} entries to Markdown` : `Export failed: ${d.error}`);
   });
+
+  initGeminiTeamUi();
 
   $("taskForm").addEventListener("submit", async (ev) => {
     ev.preventDefault();

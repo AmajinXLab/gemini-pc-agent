@@ -736,6 +736,7 @@
         <div class="subtabs" role="tablist">
           <button type="button" class="subtab-btn active" data-subtab="prompts">Prompts &amp; Memory</button>
           <button type="button" class="subtab-btn" data-subtab="tasks">Scheduled Tasks</button>
+          <button type="button" class="subtab-btn" data-subtab="gemini-team">Tim Gemini</button>
           <button type="button" class="subtab-btn" data-subtab="gallery">Gallery &amp; Jobs</button>
         </div>
 
@@ -814,6 +815,43 @@
                 <tbody id="tasksBody"></tbody>
               </table>
             </div>
+          </div>
+        </div>
+
+        <div class="subtab-panel" data-subtab-panel="gemini-team">
+          <div class="gt" id="geminiTeam">
+            <aside class="gt-side" id="gtSide" aria-label="Daftar tugas dan akun">
+              <div class="gt-side-head">
+                <h3 class="gt-h3">Tugas</h3>
+                <button id="geminiTeamRefreshBtn" type="button" class="btn-mini">Perbarui</button>
+              </div>
+              <div id="gtList" class="gt-list"></div>
+              <h3 class="gt-h3 gt-h3-sub">Akun Gemini</h3>
+              <div id="geminiTeamAccounts" class="gt-accts"></div>
+            </aside>
+            <section class="gt-main" aria-label="Isi tugas">
+              <header class="gt-head">
+                <div class="gt-head-row">
+                  <button id="gtSideToggle" type="button" class="btn-mini gt-toggle" aria-expanded="false" aria-controls="gtSide">Daftar tugas</button>
+                  <h2 id="gtTitle" class="gt-title">Tim Gemini</h2>
+                  <span id="gtChip" class="gt-chip hidden"></span>
+                  <button id="gtCancel" type="button" class="btn-mini hidden">Batalkan</button>
+                </div>
+                <ol id="gtSteps" class="gt-steps hidden" aria-label="Tahap tugas"></ol>
+              </header>
+              <div id="gtThread" class="gt-thread" tabindex="0" aria-label="Percakapan tugas"></div>
+              <form id="geminiTeamForm" class="gt-compose">
+                <label for="geminiTeamPrompt" class="gt-sr">Permintaan dan konteks</label>
+                <div class="gt-box">
+                  <textarea id="geminiTeamPrompt" rows="2" maxlength="12000" placeholder="Tulis permintaan: tujuan, konteks, batasan, dan hasil yang diharapkan" required></textarea>
+                  <div class="gt-box-foot">
+                    <span id="gtNote" class="gt-note"></span>
+                    <button id="geminiTeamSubmit" type="submit" class="gt-send" disabled>Kirim</button>
+                  </div>
+                </div>
+              </form>
+              <div id="gtLive" class="gt-sr" role="status" aria-live="polite"></div>
+            </section>
           </div>
         </div>
 
