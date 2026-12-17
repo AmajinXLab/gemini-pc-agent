@@ -44,10 +44,8 @@ logs/.graceful-stop-*
 config.json.backup_v1_*
 config.json.corrupt.*
 
-# Promo video build artifacts & dependencies
-promo-video/node_modules/
-promo-video/out/
-promo-video/.remotion/
+# Local promo video assets
+promo-video/
 
 # Syncthing conflict files
 *.sync-conflict-*
