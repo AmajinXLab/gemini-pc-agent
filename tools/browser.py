@@ -926,7 +926,7 @@ def _ensure_page(headless: bool = True):
         )
     except Exception:
         browser = pw.chromium.launch(headless=headless, proxy=proxy_cfg)
-    ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+    ctx = browser.new_context(viewport={"width": 1280, "height": 800}, service_workers="block")
 
     # Install context-level guards BEFORE creating the first page. This is what
     # protects the first request of every popup and the first WebSocket

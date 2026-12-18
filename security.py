@@ -14,6 +14,8 @@ Provides:
 from __future__ import annotations
 
 import base64
+import contextlib
+import errno
 import hashlib
 import hmac
 import json
@@ -151,12 +153,20 @@ _file_lock = threading.RLock()
 # ---------------------------------------------------------------------------
 
 
+def sanitize_log_detail(detail: str) -> str:
+    """Redact secrets and escape raw newlines before writing structured audit log entries."""
+    cleaned = sanitize_output(str(detail or ""))
+    return cleaned.replace("\r", "\\r").replace("\n", "\\n")
+
+
 def audit_log(action: str, detail: str) -> None:
     stamp = datetime.now().isoformat(timespec="seconds")
+    safe_action = sanitize_log_detail(action)
+    safe_detail = sanitize_log_detail(detail)
     try:
         LOGS_DIR.mkdir(parents=True, exist_ok=True)
         with ACTION_LOG.open("a", encoding="utf-8") as fh:
-            fh.write(f"[{stamp}] {action} :: {detail}\n")
+            fh.write(f"[{stamp}] {safe_action} :: {safe_detail}\n")
     except OSError:
         pass
 
@@ -364,32 +374,119 @@ def _path_in_projects(raw_path: str, allowed_projects: list[str]) -> bool:
     return any(_is_within(target, _norm_path(root)) for root in allowed_projects)
 
 
+def _tokenize_shell_for_scope(command: str) -> list[str]:
+    """Quote-aware shell tokenizer splitting whitespace and redirection/chain operators."""
+    tokens: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    sep_chars = set(";|&<>(),`")
+
+    for ch in command:
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            else:
+                buf.append(ch)
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            continue
+        if ch.isspace() or ch in sep_chars:
+            if buf:
+                tokens.append("".join(buf))
+                buf.clear()
+            continue
+        buf.append(ch)
+    if buf:
+        tokens.append("".join(buf))
+    return tokens
+
+
+_SCOPE_URL_SCHEME_RE = re.compile(r"^(?:https?|wss?|ftp|ssh|git)://", re.IGNORECASE)
+
+
 def _command_stays_in_projects(command: str, allowed_projects: list[str]) -> tuple[bool, str]:
-    """Prevent obvious path escape in shell commands when restricted to project folders."""
-    # Check explicit absolute Windows drive paths referenced in the command
+    """Prevent path escape in shell commands when restricted to project folders."""
+    # Block Windows %VAR% (2+ chars so single-char format flags like %H%n stay safe),
+    # PowerShell $env:VAR, $HOME / ${HOME}, and directory-change parent traversals.
+    if re.search(r"%[A-Za-z_][A-Za-z0-9_]+%", command):
+        return False, "ERROR: Environment variable expansion (%VAR%) is blocked in project scope mode."
+    if re.search(r"(?i)\$env:[A-Za-z_][A-Za-z0-9_]*", command):
+        return False, "ERROR: PowerShell environment variables ($env:...) are blocked in project scope mode."
+    if re.search(r"(?i)(?:\$home\b|\$\{home(?:[:#%/}-][^}]*)?\})", command):
+        return False, "ERROR: Home directory variables ($HOME / ${HOME}) are blocked in project scope mode."
+    if re.search(r"(?i)\b(cd|sl|set-location|pushd)\s+\.\.", command):
+        return False, "ERROR: Parent directory traversal ('..') is blocked in project scope mode."
+
+    # Also catch any embedded Windows drive paths across raw command text
     for match in _DRIVE_PATH_RE.findall(command):
         cleaned = match.rstrip(".,;:)]}")
         if not _path_in_projects(cleaned, allowed_projects):
             return False, f"ERROR: Command references path outside allowed_projects: {cleaned}"
-    # Block parent directory traversal escapes and home/env-root escapes
-    if re.search(r"(^|[\s\"'\\/;])(\.\.[\\/]){1,}", command) or re.search(r"(?i)\b(cd|sl|set-location|pushd)\s+\.\.", command):
-        return False, "ERROR: Parent directory traversal ('..') is blocked in project scope mode."
-    if re.search(r"(?i)(\$home|\$env:userprofile|%userprofile%)", command):
-        return False, "ERROR: Home directory variables are blocked in project scope mode."
-    if not pos.IS_WINDOWS:
-        if re.search(r"(?:^|[\s\"'=:])~(?:/|$|\s)", command) or "${HOME}" in command:
-            return False, "ERROR: Home directory (~ or ${HOME}) is blocked in project scope mode."
-        for m in re.finditer(r"(?:^|[\s\"'=:])(/(?:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)?)", command):
-            idx = m.start(1)
-            if idx >= 2 and command[idx - 2 : idx] == ":/":
+
+    for tok in _tokenize_shell_for_scope(command):
+        candidates = [tok]
+        if "=" in tok:
+            rhs = tok.split("=", 1)[1]
+            if rhs:
+                candidates.append(rhs)
+
+        for raw_cand in candidates:
+            cand = raw_cand.strip("\"'")
+            if not cand:
                 continue
-            if idx + 1 < len(command) and command[idx + 1] == "/":
+            if _SCOPE_URL_SCHEME_RE.match(cand):
                 continue
-            cleaned = m.group(1).rstrip(".,;:)]}")
-            if cleaned == "/dev/null":
+
+            if cand.lower().startswith("file://"):
+                file_rest = cand[7:]
+                if file_rest.lower().startswith("localhost/"):
+                    file_rest = file_rest[len("localhost"):]
+                if pos.IS_WINDOWS:
+                    win_candidate = file_rest.lstrip("/")
+                    if not re.match(r"^[A-Za-z]:[\\/]", win_candidate):
+                        return False, f"ERROR: file:// URI references non-project path: {cand}"
+                    if not _path_in_projects(win_candidate, allowed_projects):
+                        return False, f"ERROR: file:// URI references path outside allowed_projects: {cand}"
+                else:
+                    if not file_rest.startswith("/"):
+                        return False, f"ERROR: file:// URI references non-project path: {cand}"
+                    collapsed_uri = re.sub(r"^/+", "/", file_rest).rstrip(".,;:)]}")
+                    if not _path_in_projects(collapsed_uri, allowed_projects):
+                        return False, f"ERROR: file:// URI references path outside allowed_projects: {cand}"
                 continue
-            if not _path_in_projects(cleaned, allowed_projects):
-                return False, f"ERROR: Command references path outside allowed_projects: {cleaned}"
+
+            # Parent traversal segment '..'
+            if ".." in re.split(r"[\\/]", cand):
+                return False, "ERROR: Parent directory traversal ('..') is blocked in project scope mode."
+
+            # Home tilde expansion (~, ~/..., ~user, ~user/...)
+            if cand == "~" or cand.startswith("~/") or cand.startswith("~\\") or re.match(r"^~[A-Za-z0-9._-]+(?:[\\/]|$)", cand):
+                return False, "ERROR: Home directory (~ or ~user) is blocked in project scope mode."
+
+            # UNC network paths (\\host\share, and //host/share on Windows)
+            if cand.startswith("\\\\") or (pos.IS_WINDOWS and cand.startswith("//")):
+                return False, f"ERROR: UNC network path is blocked in project scope mode: {cand}"
+
+            # Windows drive path or drive-relative (e.g. C:secret.txt)
+            m_drive = re.match(r"^([A-Za-z]):(.*)$", cand)
+            if m_drive:
+                rest = m_drive.group(2)
+                if not rest.startswith("/") and not rest.startswith("\\"):
+                    return False, f"ERROR: Drive-relative path is blocked in project scope mode: {cand}"
+                cleaned = cand.rstrip(".,;:)]}")
+                if not _path_in_projects(cleaned, allowed_projects):
+                    return False, f"ERROR: Command references path outside allowed_projects: {cleaned}"
+                continue
+
+            # POSIX absolute paths (including collapsed //etc/passwd -> /etc/passwd)
+            if not pos.IS_WINDOWS and cand.startswith("/"):
+                collapsed = re.sub(r"^/+", "/", cand).rstrip(".,;:)]}")
+                if collapsed == "/dev/null":
+                    continue
+                if not _path_in_projects(collapsed, allowed_projects):
+                    return False, f"ERROR: Command references path outside allowed_projects: {cand}"
+
     return True, ""
 
 
@@ -973,6 +1070,15 @@ def is_hidden_secret_name(filename: str) -> bool:
 
 
 def check_command(command: str) -> tuple[bool, str]:
+    # Hard-block shell references to protected credential/token files (case-insensitive)
+    for fname in sorted(HARD_PROTECTED_FILENAMES):
+        if re.search(rf"(?i)(?:^|[\s\"'=;/\\<>()|&,:]){re.escape(fname)}(?:$|[\s\"';/\\<>()|&,:])", command):
+            audit_log("command_blocked", f"protected_file={fname!r} cmd={command[:160]!r}")
+            return (
+                False,
+                f"ERROR: Command blocked: references protected credential file '{fname}'.",
+            )
+
     c = cfg.load()
     patterns = (c.get("security", {}) or {}).get("command_denylist_regex") or []
     for pat in patterns:
@@ -1141,7 +1247,11 @@ def build_impact_preview(tool_name: str, arguments: dict[str, Any]) -> str:
 
     if tool_name == "run_command":
         shell = arguments.get("shell") or pos.default_shell()
-        cmd = str(arguments.get("command", ""))[:180]
+        full_cmd = str(arguments.get("command", ""))
+        if len(full_cmd) > 180:
+            cmd = full_cmd[:180] + " ... [truncated; inspect full args below]"
+        else:
+            cmd = full_cmd
         return f"Running {shell}: {cmd}"
 
     if tool_name == "kill_process":
@@ -1162,8 +1272,63 @@ def _prune_and_expire_approvals(items: list[dict[str, Any]]) -> list[dict[str, A
     return decided + pending
 
 
-def list_approvals() -> list[dict[str, Any]]:
+@contextlib.contextmanager
+def _approvals_cross_process_lock():
+    """Serialize approval queue access across threads and processes."""
+    lock_path = APPROVALS_FILE.with_suffix(".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
     with _file_lock:
+        fh = lock_path.open("a+b")
+        try:
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write(b"\0")
+                fh.flush()
+            if pos.IS_WINDOWS:
+                import msvcrt
+
+                deadline = time.monotonic() + 10.0
+                while True:
+                    try:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as exc:
+                        is_contention = (
+                            exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK)
+                            or getattr(exc, "winerror", None) in (33, 36)
+                        )
+                        if not is_contention or time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.01)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                if pos.IS_WINDOWS:
+                    import msvcrt
+
+                    try:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+                else:
+                    import fcntl
+
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+        finally:
+            fh.close()
+
+
+def list_approvals() -> list[dict[str, Any]]:
+    with _approvals_cross_process_lock():
         raw = _read_json_retry(APPROVALS_FILE, [])
         if not isinstance(raw, list):
             raw = []
@@ -1182,7 +1347,7 @@ def decide_approval(approval_id: str, decision: str) -> tuple[bool, dict[str, An
         return False, "decision must be 'approve' or 'deny'"
     new_status = "approved" if decision == "approve" else "denied"
 
-    with _file_lock:
+    with _approvals_cross_process_lock():
         items = _read_json_retry(APPROVALS_FILE, [])
         if not isinstance(items, list):
             items = []
@@ -1207,16 +1372,23 @@ def _canonicalize_args(arguments: dict[str, Any]) -> str:
     return json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def _sanitize_args_for_queue(arguments: dict[str, Any]) -> dict[str, Any]:
-    """Sanitize arguments for safe storage in approval queue (truncate + redact)."""
+def _sanitize_args_for_queue_with_meta(arguments: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Sanitize arguments for safe storage in approval queue (truncate + redact) and report truncation."""
     safe_args: dict[str, Any] = {}
+    truncated = False
     for k, v in arguments.items():
         s = str(v)
-        # Truncate long values
-        if len(s) > 600:
-            s = s[:600] + f"... [{len(s)} chars]"
-        # Redact secrets
+        limit = 8000 if k == "command" else 2000
+        if len(s) > limit:
+            s = s[:limit] + f"... [{len(s)} chars]"
+            truncated = True
         safe_args[k] = sanitize_output(s)
+    return safe_args, truncated
+
+
+def _sanitize_args_for_queue(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Sanitize arguments for safe storage in approval queue (truncate + redact)."""
+    safe_args, _ = _sanitize_args_for_queue_with_meta(arguments)
     return safe_args
 
 
@@ -1244,12 +1416,13 @@ def request_approval(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, s
     safe_impact = sanitize_output(impact)
 
     # Sanitize arguments for queue storage (truncate + redact)
-    safe_args = _sanitize_args_for_queue(arguments)
+    safe_args, args_truncated = _sanitize_args_for_queue_with_meta(arguments)
 
     entry = {
         "id": approval_id,
         "tool": tool_name,
         "args": safe_args,
+        "args_truncated": args_truncated,
         "args_hash": args_hash,
         "impact": safe_impact,
         "status": "pending",
@@ -1258,7 +1431,7 @@ def request_approval(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, s
         "timeout_seconds": timeout_sec,
     }
 
-    with _file_lock:
+    with _approvals_cross_process_lock():
         items = _read_json_retry(APPROVALS_FILE, [])
         if not isinstance(items, list):
             items = []
@@ -1284,7 +1457,7 @@ def request_approval(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, s
             if cur.get("args_hash") != args_hash:
                 return False, "ERROR: Approval ticket invalid (arguments changed)."
             # Consume the ticket (mark as used)
-            with _file_lock:
+            with _approvals_cross_process_lock():
                 items = _read_json_retry(APPROVALS_FILE, [])
                 if isinstance(items, list):
                     for it in items:
@@ -1299,7 +1472,7 @@ def request_approval(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, s
             return False, f"ERROR: Approval for '{tool_name}' timed out after {timeout_sec}s (auto-denied)."
 
     # Timeout: return structured pending ticket (NO orphan execution)
-    with _file_lock:
+    with _approvals_cross_process_lock():
         items = _read_json_retry(APPROVALS_FILE, [])
         if isinstance(items, list):
             for it in items:

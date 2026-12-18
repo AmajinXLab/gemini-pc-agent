@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -595,20 +596,100 @@ def spawn_tunnel(
         cf_bin,
         "tunnel",
         "--no-autoupdate",
+        "--protocol",
+        "http2",
         "--url",
-        f"http://localhost:{port}",
+        f"http://127.0.0.1:{port}",
     ]
     log(f"starting cloudflared quick tunnel -> {cmd[-1]}")
 
-    out = open(LOGS / "tunnel.log", "a", encoding="utf-8")
-    err = open(LOGS / "tunnel.err.log", "a", encoding="utf-8")
-    return subprocess.Popen(
-        cmd,
-        cwd=str(BASE),
-        stdout=out,
-        stderr=err,
-        **pos.subprocess_popen_kwargs(detached=False, no_window=True),
-    )
+    global _LAST_SYNCED_CF_URL
+    _LAST_SYNCED_CF_URL = None
+    # Truncate stale Quick Tunnel logs so a restart never re-reads a dead subdomain.
+    out = open(LOGS / "tunnel.log", "w", encoding="utf-8")
+    err = open(LOGS / "tunnel.err.log", "w", encoding="utf-8")
+    try:
+        return subprocess.Popen(
+            cmd,
+            cwd=str(BASE),
+            stdout=out,
+            stderr=err,
+            **pos.subprocess_popen_kwargs(detached=False, no_window=True),
+        )
+    finally:
+        for fh in (out, err):
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+
+_TRYCLOUDFLARE_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+_LAST_SYNCED_CF_URL: str | None = None
+
+
+def sync_cloudflare_public_url(
+    logs_dir: Path = LOGS,
+    base_dir: Path = BASE,
+    *,
+    token: str = "",
+    auth_mode: str = "oauth",
+) -> str | None:
+    """Sync the latest trycloudflare.com URL from tunnel logs to public-url.txt and logs/state.json."""
+    global _LAST_SYNCED_CF_URL
+    found_url: str | None = None
+    log_candidates: list[tuple[int, Path]] = []
+    for log_name in ("tunnel.log", "tunnel.err.log"):
+        lf = logs_dir / log_name
+        if not lf.is_file():
+            continue
+        try:
+            log_candidates.append((lf.stat().st_mtime_ns, lf))
+        except OSError:
+            continue
+    log_candidates.sort(key=lambda item: item[0])
+    for _, lf in log_candidates:
+        try:
+            text = lf.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        hits = _TRYCLOUDFLARE_RE.findall(text)
+        if hits:
+            found_url = hits[-1].rstrip("/")
+    if not found_url:
+        return None
+
+    mode_norm = (auth_mode or "oauth").strip().lower()
+    if mode_norm == "oauth" or not token:
+        mcp_url = f"{found_url}/mcp"
+    else:
+        mcp_url = f"{found_url}/{token}/mcp"
+
+    pub_file = base_dir / "public-url.txt"
+    state_file = logs_dir / "state.json"
+    if _LAST_SYNCED_CF_URL != mcp_url or not pub_file.exists():
+        try:
+            pub_file.write_text(mcp_url + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        try:
+            st = {}
+            if state_file.is_file():
+                st = json.loads(state_file.read_text(encoding="utf-8-sig"))
+                if not isinstance(st, dict):
+                    st = {}
+        except (OSError, ValueError):
+            st = {}
+        st["mode"] = "cloudflare"
+        st["url"] = found_url
+        st["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        try:
+            state_file.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        _LAST_SYNCED_CF_URL = mcp_url
+        log(f"synced cloudflare public URL: {found_url}")
+    return found_url
 
 
 def tailscale_funnel_configured(
@@ -1035,6 +1116,9 @@ def main() -> int:
                         if tunnel is not None:
                             write_state(tunnel_pid=tunnel.pid)
                         time.sleep(3)
+                    else:
+                        _auth_m = str(cfg.get("auth.mode", "oauth") or "oauth").strip().lower()
+                        sync_cloudflare_public_url(LOGS, BASE, token=token, auth_mode=_auth_m)
 
             # --- heartbeat, maintenance & local scheduler ---
             now = time.time()

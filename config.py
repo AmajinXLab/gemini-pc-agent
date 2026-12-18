@@ -54,6 +54,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "port": 8767,
         "session_idle_timeout": 1800,
         "max_output_chars": 50000,
+        "compact_output": False,
+        "compact_output_chars": 8000,
         "stateless_http": True,
         "keep_alive_timeout": 120,
         "sync_command_soft_timeout": 12,
@@ -208,10 +210,32 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
             max_write_b = 10485760
     server["max_write_bytes"] = max(65536, min(max_write_b, 52428800))
 
+    raw_max_out = server.get("max_output_chars", 50000)
+    if isinstance(raw_max_out, bool):
+        max_out = 50000
+    else:
+        try:
+            max_out = int(raw_max_out)
+        except (TypeError, ValueError):
+            max_out = 50000
+    server["max_output_chars"] = max(500, min(max_out, 200000))
+
+    server["compact_output"] = bool(server.get("compact_output", False))
+
+    raw_cmp_out = server.get("compact_output_chars", 8000)
+    if isinstance(raw_cmp_out, bool):
+        cmp_out = 8000
+    else:
+        try:
+            cmp_out = int(raw_cmp_out)
+        except (TypeError, ValueError):
+            cmp_out = 8000
+    server["compact_output_chars"] = max(500, min(cmp_out, 50000))
+
     if tunnel.get("mode") not in ("tailscale", "cloudflare", "none"):
         tunnel["mode"] = "tailscale"
     if tunnel.get("expose") not in ("public", "private"):
-        tunnel["expose"] = "public"
+        tunnel["expose"] = "private"
 
     raw_https = tunnel.get("https_port", 443)
     if isinstance(raw_https, bool):

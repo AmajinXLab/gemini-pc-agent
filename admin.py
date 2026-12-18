@@ -274,8 +274,10 @@ def _probe_url(url: str, timeout: float = 2.5) -> dict[str, Any]:
 
 
 def _public_base_url() -> str | None:
+    active_mode = str(cfg.load().get("tunnel", {}).get("mode", "tailscale") or "tailscale").strip().lower()
     st = _read_json(STATE_FILE)
-    if st.get("url"):
+    state_mode = str(st.get("mode", "") or "").strip().lower()
+    if st.get("url") and (not state_mode or state_mode == active_mode):
         return str(st["url"]).rstrip("/")
     if URL_FILE.exists():
         try:

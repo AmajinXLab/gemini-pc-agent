@@ -12,6 +12,7 @@ import re
 import secrets
 import sys
 from pathlib import Path
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 from starlette.testclient import TestClient
@@ -144,7 +145,38 @@ def run_tests() -> int:
         with TestClient(app, base_url=PUBLIC_BASE) as client, TestClient(adm_app) as adm_client:
             # 1. Health & Discovery Metadata (RFC 9728 + RFC 8414)
             r_health = client.get("/health")
-            check("health reports oauth2.1", r_health.status_code == 200 and r_health.json().get("auth") == "oauth2.1", str(r_health.json().get("auth")))
+            health_json = r_health.json()
+            check(
+                "health reports oauth2.1 and omits host/path reconnaissance fields",
+                r_health.status_code == 200
+                and health_json.get("auth") == "oauth2.1"
+                and "python" not in health_json
+                and "node" not in health_json
+                and "platform" not in health_json
+                and "display_server" not in health_json,
+                str(list(health_json.keys())),
+            )
+
+            # Verify _client_ip ignores spoofed X-Forwarded-For by default and dynamic trycloudflare host override
+            class _FakeReq:
+                def __init__(self, host_hdr: str, xff: str = "198.51.100.99"):
+                    self.headers = {"host": host_hdr, "x-forwarded-for": xff}
+                    self.url = type("U", (), {"scheme": "http"})()
+                    self.client = type("C", (), {"host": "127.0.0.1"})()
+
+            check(
+                "_client_ip ignores spoofed X-Forwarded-For by default",
+                oauth_server._client_ip(_FakeReq("127.0.0.1:8767", "203.0.113.55")) == "127.0.0.1",
+            )
+            with (
+                mock.patch.object(oauth_server.cfg, "get", side_effect=lambda k, d=None: "cloudflare" if k == "tunnel.mode" else ("https://dead-old.trycloudflare.com" if k == "auth.public_base_url" else d)),
+            ):
+                resolved_cf = oauth_server.resolve_public_base_url(_FakeReq("live-new-123.trycloudflare.com"))
+                check(
+                    "resolve_public_base_url tracks live trycloudflare.com Host over stale configured quick tunnel",
+                    resolved_cf == "https://live-new-123.trycloudflare.com",
+                    resolved_cf,
+                )
 
             r_prm = client.get("/.well-known/oauth-protected-resource/mcp")
             prm = r_prm.json()

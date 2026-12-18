@@ -871,7 +871,13 @@
             <label>Host <input name="server.host" type="text"></label>
             <label>MCP Port <input name="server.port" type="number" min="1024" max="65535"></label>
             <label>Session Idle Timeout (sec) <input name="server.session_idle_timeout" type="number" min="60"></label>
-            <label>Max Output Chars <input name="server.max_output_chars" type="number" min="1000"></label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Tool Output &amp; Context Guard <span class="badge ok-bg">Hot-Reload</span></legend>
+            <label>Max Output Chars (500–200000) <input name="server.max_output_chars" type="number" min="500" max="200000" required></label>
+            <label class="check-row"><input name="server.compact_output" type="checkbox"> Compact Output Mode (strips ANSI/blank-line noise and uses tighter head+tail truncation to slow Gemini Web context growth)</label>
+            <label>Compact Mode Max Chars (500–50000) <input name="server.compact_output_chars" type="number" min="500" max="50000" required></label>
           </fieldset>
 
           <fieldset>

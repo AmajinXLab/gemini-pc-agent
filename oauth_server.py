@@ -383,9 +383,6 @@ def reset_ephemeral_state_for_tests() -> None:
 
 def resolve_public_base_url(request: Request | None = None, *, headers: dict[str, str] | None = None) -> str:
     configured = str(cfg.get("auth.public_base_url", "") or "").strip().rstrip("/")
-    if configured and (configured.startswith("https://") or configured.startswith("http://")):
-        return configured
-
     hdrs: dict[str, str] = {}
     scheme = "http"
     if request is not None:
@@ -399,8 +396,24 @@ def resolve_public_base_url(request: Request | None = None, *, headers: dict[str
         scheme = xf_proto
 
     host = hdrs.get("x-forwarded-host", "").split(",")[0].strip() or hdrs.get("host", "").strip()
+    host_only = host.split(":")[0].lower() if host else ""
+
+    # In Cloudflare Quick Tunnel mode, random *.trycloudflare.com subdomains rotate on restart.
+    # Prefer a valid live *.trycloudflare.com request Host over a stale configured Quick Tunnel URL.
+    tunnel_mode = str(cfg.get("tunnel.mode", "") or "").strip().lower()
+    if (
+        tunnel_mode == "cloudflare"
+        and configured
+        and ".trycloudflare.com" in configured.lower()
+        and host_only
+        and re.fullmatch(r"[a-z0-9-]+\.trycloudflare\.com", host_only)
+    ):
+        return f"https://{host}".rstrip("/")
+
+    if configured and (configured.startswith("https://") or configured.startswith("http://")):
+        return configured
+
     if host:
-        host_only = host.split(":")[0].lower()
         if host_only.endswith(".ts.net") or host_only.endswith(".trycloudflare.com"):
             scheme = "https"
         return f"{scheme}://{host}".rstrip("/")
@@ -470,10 +483,17 @@ def is_redirect_uri_allowed(uri: str) -> tuple[bool, str]:
 
 
 def _client_ip(request: Request) -> str:
-    xff = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    if xff:
-        return xff
-    return request.client.host if request.client else "127.0.0.1"
+    peer_ip = request.client.host if request.client else "127.0.0.1"
+    trust_proxy = os.environ.get("GEMINI_AGENT_TRUST_PROXY_HEADERS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if trust_proxy and peer_ip in LOOPBACK_HOSTS:
+        xff = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if xff:
+            return xff
+    return peer_ip
 
 
 def _normalize_scope(raw_scope: str | None) -> str:
@@ -688,13 +708,17 @@ async def oauth_register(request: Request) -> JSONResponse:
     with _store_lock:
         store = _load_store(force=True)
         clients = store.setdefault("clients", {})
+        active_cids = {
+            g.get("client_id")
+            for g in store.get("grants", {}).values()
+            if not g.get("revoked")
+        }
+        stale_cutoff = int(now) - (30 * 86400)
+        for old_cid, rec in list(clients.items()):
+            if old_cid not in active_cids and int(rec.get("client_id_issued_at", 0)) < stale_cutoff:
+                clients.pop(old_cid, None)
         if len(clients) >= MAX_REGISTERED_CLIENTS:
             # Prune oldest client that has no active non-revoked grant
-            active_cids = {
-                g.get("client_id")
-                for g in store.get("grants", {}).values()
-                if not g.get("revoked")
-            }
             ordered = sorted(clients.items(), key=lambda kv: int(kv[1].get("client_id_issued_at", 0)))
             for old_cid, _ in ordered:
                 if len(clients) < MAX_REGISTERED_CLIENTS:

@@ -14,10 +14,13 @@ Run:
 
 from __future__ import annotations
 
+import copy
 import ctypes
 import hmac
 import ipaddress
+import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -232,11 +235,13 @@ class PolicyFastMCP(FastMCP):
         # 7. Forward external MCP tools (F-603)
         if _mcp_bridge.parse_external_tool_name(name) is not None:
             try:
-                return await _mcp_bridge.call_external_tool(name, args)
+                result = await _mcp_bridge.call_external_tool(name, args)
+                return _shape_tool_result(name, result)
             except Exception as exc:
                 raise ToolError(f"ERROR (external MCP '{name}'): {exc}") from exc
 
-        return await super().call_tool(name, arguments)
+        result = await super().call_tool(name, arguments)
+        return _shape_tool_result(name, result)
 
 
 _SRV_CFG = cfg.load().get("server", {})
@@ -267,20 +272,270 @@ RW = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=Fa
 def _log(action: str, detail: str) -> None:
     """Append an audit entry for every mutating action."""
     stamp = datetime.now().isoformat(timespec="seconds")
+    safe_action = security.sanitize_log_detail(action)
+    safe_detail = security.sanitize_log_detail(detail)
     try:
         with ACTION_LOG.open("a", encoding="utf-8") as fh:
-            fh.write(f"[{stamp}] {action} :: {detail}\n")
+            fh.write(f"[{stamp}] {safe_action} :: {safe_detail}\n")
     except OSError:
         pass
 
 
-def _clip(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
+_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+_JSON_STRUCTURED_TOOLS = frozenset({"agent_bootstrap", "prompt_list", "prompt_get"})
+
+
+def _effective_output_settings() -> tuple[int, bool]:
+    """Read hot-reload output limit and compact mode from config.json."""
+    srv = cfg.load().get("server") or {}
+    compact = bool(srv.get("compact_output", False))
+
+    raw_max = srv.get("max_output_chars", MAX_OUTPUT_CHARS)
+    if isinstance(raw_max, bool):
+        max_chars = MAX_OUTPUT_CHARS
+    else:
+        try:
+            max_chars = int(raw_max)
+        except (TypeError, ValueError):
+            max_chars = MAX_OUTPUT_CHARS
+    max_chars = max(500, min(max_chars, 200000))
+
+    raw_cmp = srv.get("compact_output_chars", 8000)
+    if isinstance(raw_cmp, bool):
+        compact_chars = 8000
+    else:
+        try:
+            compact_chars = int(raw_cmp)
+        except (TypeError, ValueError):
+            compact_chars = 8000
+    compact_chars = max(500, min(compact_chars, 50000))
+
+    limit = min(max_chars, compact_chars) if compact else max_chars
+    return limit, compact
+
+
+def _compact_text(text: str) -> str:
+    """Strip ANSI escape noise, trailing horizontal spaces, and excessive blank lines."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", text).replace("\r\n", "\n")
+    cleaned = "\n".join(line.rstrip(" \t") for line in cleaned.split("\n"))
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip("\n")
+
+
+def _clip(text: str, limit: int | None = None, *, compact: bool | None = None) -> str:
     if text is None:
         return ""
-    if len(text) <= limit:
+    eff_limit, eff_compact = _effective_output_settings()
+    limit_val = max(64, int(limit)) if limit is not None else eff_limit
+    compact_mode = eff_compact if compact is None else bool(compact)
+
+    if compact_mode:
+        text = _compact_text(text)
+    if len(text) <= limit_val:
         return text
-    dropped = len(text) - limit
-    return text[:limit] + f"\n... [truncated {dropped} chars]"
+
+    total_len = len(text)
+    if compact_mode and limit_val >= 800:
+        head_len = int(limit_val * 0.7)
+        tail_len = max(0, limit_val - head_len)
+        for _ in range(3):
+            dropped = max(0, total_len - head_len - tail_len)
+            marker = (
+                f"\n... [compact mode: truncated {dropped} chars; "
+                f"narrow query or redirect to file] ...\n"
+            )
+            avail = max(0, limit_val - len(marker))
+            new_head = int(avail * 0.7)
+            new_tail = max(0, avail - new_head)
+            if new_head == head_len and new_tail == tail_len:
+                break
+            head_len, tail_len = new_head, new_tail
+        while True:
+            dropped = max(0, total_len - head_len - tail_len)
+            marker = (
+                f"\n... [compact mode: truncated {dropped} chars; "
+                f"narrow query or redirect to file] ...\n"
+            )
+            overflow = head_len + len(marker) + tail_len - limit_val
+            if overflow <= 0 or (head_len == 0 and tail_len == 0):
+                break
+            if tail_len >= overflow:
+                tail_len -= overflow
+            else:
+                head_len = max(0, head_len - (overflow - tail_len))
+                tail_len = 0
+        head_part = text[:head_len] if head_len > 0 else ""
+        tail_part = text[-tail_len:] if tail_len > 0 else ""
+        return f"{head_part}{marker}{tail_part}"
+
+    body_len = limit_val
+    for _ in range(3):
+        dropped = max(0, total_len - body_len)
+        marker = (
+            f"\n... [compact mode: truncated {dropped} chars]"
+            if compact_mode
+            else f"\n... [truncated {dropped} chars]"
+        )
+        new_body = max(0, limit_val - len(marker))
+        if new_body == body_len:
+            break
+        body_len = new_body
+    while True:
+        dropped = max(0, total_len - body_len)
+        marker = (
+            f"\n... [compact mode: truncated {dropped} chars]"
+            if compact_mode
+            else f"\n... [truncated {dropped} chars]"
+        )
+        overflow = body_len + len(marker) - limit_val
+        if overflow <= 0 or body_len == 0:
+            break
+        body_len = max(0, body_len - overflow)
+    return (text[:body_len] if body_len > 0 else "") + marker
+
+
+def _bound_json_string(minified: str, limit: int, compact: bool) -> str:
+    if len(minified) <= limit:
+        return minified
+    preview_budget = max(0, limit - 120)
+    for _ in range(4):
+        if preview_budget >= 64:
+            preview = _clip(minified, limit=preview_budget, compact=compact)
+        else:
+            preview = minified[:preview_budget]
+        envelope = {
+            "truncated": True,
+            "compact_mode": bool(compact),
+            "total_chars": len(minified),
+            "note": "JSON payload exceeded output limit; request smaller scope or increase limit.",
+            "preview": preview,
+        }
+        encoded = json.dumps(envelope, separators=(",", ":"), ensure_ascii=False)
+        if len(encoded) <= limit:
+            return encoded
+        if preview_budget <= 0:
+            break
+        preview_budget = max(0, preview_budget - (len(encoded) - limit))
+    return json.dumps(
+        {"truncated": True, "compact_mode": bool(compact), "total_chars": len(minified)},
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+
+
+def _shape_text_output(tool_name: str, text: str, limit: int, compact: bool) -> str:
+    if tool_name in _JSON_STRUCTURED_TOOLS:
+        if not compact and len(text) <= limit:
+            return text
+        try:
+            parsed = json.loads(text)
+            minified = json.dumps(parsed, separators=(",", ":"), ensure_ascii=False)
+            return _bound_json_string(minified, limit, compact)
+        except ValueError:
+            return _clip(text, limit=limit, compact=compact)
+    return _clip(text, limit=limit, compact=compact)
+
+
+def _clone_block_with_text(item: Any, new_text: str) -> Any:
+    if hasattr(item, "model_copy"):
+        return item.model_copy(update={"text": new_text})
+    dup = copy.copy(item)
+    dup.text = new_text
+    return dup
+
+
+def _extract_block_text(item: Any) -> str | None:
+    """Return textual payload from TextContent or textual EmbeddedResource blocks, else None."""
+    btype = getattr(item, "type", None)
+    if btype == "text" and isinstance(getattr(item, "text", None), str):
+        return item.text
+    if btype == "resource":
+        res = getattr(item, "resource", None)
+        if res is not None and isinstance(getattr(res, "text", None), str):
+            return res.text
+    return None
+
+
+def _clone_any_text_block(item: Any, new_text: str) -> Any:
+    if getattr(item, "type", None) == "resource":
+        res = getattr(item, "resource", None)
+        if hasattr(res, "model_copy") and hasattr(item, "model_copy"):
+            return item.model_copy(update={"resource": res.model_copy(update={"text": new_text})})
+        dup = copy.copy(item)
+        res_dup = copy.copy(res)
+        res_dup.text = new_text
+        dup.resource = res_dup
+        return dup
+    return _clone_block_with_text(item, new_text)
+
+
+def _shape_content_blocks(
+    tool_name: str,
+    blocks: list[Any] | tuple[Any, ...],
+    limit: int,
+    compact: bool,
+) -> list[Any]:
+    """Enforce cumulative char budget on textual/resource-text blocks; keep binary image/audio blocks intact."""
+    omission_marker = "... [output truncated; remaining content blocks omitted]"
+    extracted = [_extract_block_text(blk) for blk in blocks]
+    text_lengths = [len(t) for t in extracted if t is not None]
+    total_raw = sum(text_lengths)
+    remaining = max(0, limit - len(omission_marker)) if (len(text_lengths) > 1 and total_raw > limit) else limit
+    omission_added = False
+    out: list[Any] = []
+    for item, blk_text in zip(blocks, extracted):
+        if blk_text is not None:
+            if remaining <= 0 or (remaining < 64 and len(blk_text) > remaining):
+                if not omission_added:
+                    out.append(_clone_any_text_block(item, omission_marker))
+                    omission_added = True
+                remaining = 0
+                continue
+            if tool_name in _JSON_STRUCTURED_TOOLS:
+                shaped = _shape_text_output(tool_name, blk_text, remaining, compact)
+            elif len(blk_text) <= remaining and not compact:
+                shaped = blk_text
+            elif compact and len(_compact_text(blk_text)) <= remaining:
+                shaped = _compact_text(blk_text)
+            else:
+                shaped = _clip(blk_text, limit=remaining, compact=compact)
+            remaining = max(0, remaining - len(shaped))
+            out.append(_clone_any_text_block(item, shaped))
+        else:
+            # Binary/non-text blocks (e.g. ImageContent, AudioContent) are intentionally exempt.
+            out.append(item)
+    return out
+
+
+def _shape_tool_result(tool_name: str, result: Any) -> Any:
+    """Bound textual MCP tool results while keeping binary ImageContent and approval tickets intact."""
+    limit, compact = _effective_output_settings()
+    if isinstance(result, dict):
+        if result.get("status") == "pending_approval":
+            return result
+        try:
+            serialized = json.dumps(
+                result,
+                ensure_ascii=False,
+                separators=(",", ":") if compact else None,
+            )
+        except (TypeError, ValueError):
+            serialized = str(result)
+        if len(serialized) <= limit:
+            return result
+        return {
+            "status": "truncated",
+            "compact_mode": bool(compact),
+            "total_chars": len(serialized),
+            "preview": _clip(serialized, limit=max(64, limit - 160), compact=compact),
+        }
+    if isinstance(result, str):
+        return _shape_text_output(tool_name, result, limit, compact)
+    if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], (list, tuple)):
+        return (_shape_content_blocks(tool_name, result[0], limit, compact), result[1])
+    if isinstance(result, list):
+        return _shape_content_blocks(tool_name, result, limit, compact)
+    return result
 
 
 def _require_pyautogui():
@@ -531,29 +786,37 @@ def read_file(
     if p.is_dir():
         return f"ERROR: path is a directory, use list_directory: {p}"
 
+    eff_limit, eff_compact = _effective_output_settings()
     use_cache = bool(cfg.get("features.tool_cache", True))
     st = p.stat()
-    cache_key = (str(p.resolve()), max_bytes, encoding, start_line, end_line)
+    cache_key = (str(p.resolve()), max_bytes, encoding, start_line, end_line, eff_limit, eff_compact)
     if use_cache:
         cached = _READ_CACHE.get(cache_key)
         if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
             return cached[2]
 
     if start_line is not None or end_line is not None:
-        all_lines = p.read_text(encoding=encoding, errors="replace").splitlines()
-        total = len(all_lines)
         s = max(1, int(start_line or 1))
-        e = min(total, int(end_line or total))
+        e_req = int(end_line) if end_line is not None else None
+        total = 0
+        numbered: list[str] = []
+        with p.open("r", encoding=encoding, errors="replace", newline=None) as fh:
+            for idx, raw_line in enumerate(fh, 1):
+                total = idx
+                if idx >= s and (e_req is None or idx <= e_req):
+                    numbered.append(f"{idx}: {raw_line.rstrip(chr(13) + chr(10))}")
+        e = min(total, e_req) if e_req is not None else total
         if s > e:
             return f"(empty range {s}-{e} of {total} lines)"
-        numbered = [f"{idx}: {all_lines[idx - 1]}" for idx in range(s, e + 1)]
-        result = _clip("\n".join(numbered)) + f"\n[lines {s}-{e} of {total}]"
+        range_footer = f"\n[lines {s}-{e} of {total}]"
+        result = _clip("\n".join(numbered), limit=max(64, eff_limit - len(range_footer)), compact=eff_compact) + range_footer
     else:
         max_bytes = max(1, min(int(max_bytes), 5_000_000))
         data = p.read_bytes()[:max_bytes]
         text = data.decode(encoding, errors="replace")
         suffix = " [truncated]" if len(data) == max_bytes and st.st_size > max_bytes else ""
-        result = f"{text}{suffix}"
+        clipped = _clip(text, limit=eff_limit, compact=eff_compact)
+        result = f"{clipped}{suffix}" if suffix and len(clipped) + len(suffix) <= eff_limit else clipped
 
     if use_cache:
         if len(_READ_CACHE) > 100:
@@ -1495,7 +1758,6 @@ def build_app(*, auth_mode_override: str | None = None) -> Starlette:
             )
         except Exception:
             active_jobs = 0
-        node = capabilities.build_node_summary(BASE_DIR, active_jobs=active_jobs, caps=caps)
         all_names = list(mcp._tool_manager._tools)
         tools_avail = sum(1 for t in all_names if capabilities.is_tool_available(t, caps)[0])
         tools_vis = sum(
@@ -1507,19 +1769,13 @@ def build_app(*, auth_mode_override: str | None = None) -> Starlette:
         return JSONResponse(
             {
                 "status": "ok",
-                "server": node["name"],
-                "version": node["version"],
-                "platform": node["platform"],
-                "display_server": node["display_server"],
-                "node": node,
+                "version": cfg.get_app_version(),
                 "transports": ["/mcp (streamable http)", "/sse (sse)"],
                 "auth": auth_label,
                 "tools": len(all_names),
                 "tools_available": tools_avail,
                 "tools_visible": tools_vis,
                 "active_jobs": active_jobs,
-                "mcp_version": MCP_VERSION,
-                "python": sys.executable,
                 "stateless_http": STATELESS_HTTP,
                 "keep_alive_timeout": KEEP_ALIVE_TIMEOUT,
             }

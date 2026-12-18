@@ -398,10 +398,16 @@
   }
 
   // --- Approvals tab (F-204) ---
+  const expandedApprovalIds = new Set();
+
   function renderApprovals(payload) {
     const items = payload.items || [];
     state.approvals = items;
     const pending = items.filter((i) => i.status === "pending");
+    const pendingIds = new Set(pending.map((i) => i.id));
+    for (const id of Array.from(expandedApprovalIds)) {
+      if (!pendingIds.has(id)) expandedApprovalIds.delete(id);
+    }
     const countStr = String(pending.length);
     const hasPending = pending.length > 0;
 
@@ -470,18 +476,29 @@
         head.className = "apr-head";
         const title = document.createElement("strong");
         title.textContent = `${it.tool} (${it.id})`;
+        head.append(title);
+        if (it.args_truncated) {
+          const truncBadge = document.createElement("span");
+          truncBadge.className = "badge err-bg";
+          truncBadge.textContent = "TRUNCATED FOR STORAGE";
+          head.append(truncBadge);
+        }
         const meta = document.createElement("span");
         meta.className = "muted";
         meta.textContent = `${it.created_at} · ~${left}s left`;
-        head.append(title, meta);
+        head.append(meta);
 
         const imp = document.createElement("div");
         imp.className = "apr-impact";
         imp.textContent = it.impact || "";
 
+        const argsJson = JSON.stringify(it.args || {}, null, 2);
+        const isLongArgs = argsJson.length > 280;
+        let expanded = expandedApprovalIds.has(it.id);
+
         const pre = document.createElement("pre");
         pre.className = "apr-args";
-        pre.textContent = JSON.stringify(it.args || {}, null, 2);
+        pre.textContent = isLongArgs && !expanded ? `${argsJson.slice(0, 280)}...` : argsJson;
 
         const btns = document.createElement("div");
         btns.className = "controls";
@@ -494,6 +511,24 @@
         noBtn.textContent = "Deny";
         noBtn.addEventListener("click", () => decideApproval(it.id, "deny"));
         btns.append(okBtn, noBtn);
+
+        if (isLongArgs) {
+          const toggleBtn = document.createElement("button");
+          toggleBtn.className = "btn";
+          toggleBtn.type = "button";
+          toggleBtn.textContent = expanded ? "Collapse" : "Show full args";
+          toggleBtn.addEventListener("click", () => {
+            expanded = !expanded;
+            if (expanded) {
+              expandedApprovalIds.add(it.id);
+            } else {
+              expandedApprovalIds.delete(it.id);
+            }
+            pre.textContent = expanded ? argsJson : `${argsJson.slice(0, 280)}...`;
+            toggleBtn.textContent = expanded ? "Collapse" : "Show full args";
+          });
+          btns.append(toggleBtn);
+        }
 
         card.append(head, imp, pre, btns);
         listEl.appendChild(card);
@@ -515,11 +550,18 @@
         td2.textContent = it.tool;
         const td3 = document.createElement("td");
         const b = document.createElement("span");
-        b.className = "badge " + (it.status === "approved" ? "ok-bg" : "err-bg");
-        b.textContent = it.status.toUpperCase();
+        const st = String(it.status || "");
+        b.className = "badge " + (st === "approved" || st === "used" ? "ok-bg" : "err-bg");
+        b.textContent = st === "pending_ticket" ? "EXPIRED (RETRY REQUIRED)" : st.toUpperCase();
         td3.appendChild(b);
         const td4 = document.createElement("td");
         td4.textContent = it.impact || "";
+        if (st === "pending_ticket") {
+          const retryNote = document.createElement("div");
+          retryNote.className = "muted";
+          retryNote.textContent = "Approval request timed out. Re-run the tool action to create a fresh request.";
+          td4.appendChild(retryNote);
+        }
         tr.append(td1, td2, td3, td4);
         histBody.appendChild(tr);
       }
@@ -985,8 +1027,10 @@
     form.querySelectorAll("[name]").forEach((el) => {
       let val;
       if (el.type === "checkbox") val = el.checked;
-      else if (el.type === "number" || el.name === "tunnel.https_port") val = Number(el.value);
-      else val = el.value;
+      else if (el.type === "number" || el.name === "tunnel.https_port") {
+        if (String(el.value).trim() === "") return;
+        val = Number(el.value);
+      } else val = el.value;
       setByPath(payload, el.name, val);
     });
     const nextExpose = String(getByPath(payload, "tunnel.expose") || "private");

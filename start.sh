@@ -152,7 +152,7 @@ stop_processes() {
   done < <(pgrep -f "$ROOT/(watchdog|server|admin)\.py" 2>/dev/null || true)
   while IFS= read -r line; do
     [[ -n "$line" ]] && pids+=("$line")
-  done < <(pgrep -f "cloudflared tunnel.*localhost:$PORT" 2>/dev/null || true)
+  done < <(pgrep -f "cloudflared tunnel.*(localhost|127\.0\.0\.1):$PORT" 2>/dev/null || true)
 
   if [[ ${#pids[@]} -gt 0 ]]; then
     kill -TERM "${pids[@]}" 2>/dev/null || true
@@ -355,6 +355,11 @@ rt = {
 }
 Path(sys.argv[9]).write_text(json.dumps(rt, indent=2) + "\n", encoding="utf-8")
 ' "$MODE" "$EXPOSE" "$HTTPS_PORT" "$FORCE_OVERWRITE" "$PORT" "$TOKEN" "$ADMIN_ENABLED" "$ADMIN_PORT" "$ROOT/logs/runtime.json"
+
+if [[ "$MODE" == "cloudflare" ]]; then
+  : > "$ROOT/logs/tunnel.log"
+  : > "$ROOT/logs/tunnel.err.log"
+fi
 
 nohup "$VENV_PY" "$ROOT/watchdog.py" >> "$ROOT/logs/watchdog.out.log" 2>> "$ROOT/logs/watchdog.err.log" < /dev/null &
 WD_PID=$!

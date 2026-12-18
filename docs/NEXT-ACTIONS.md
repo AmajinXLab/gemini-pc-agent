@@ -1,6 +1,8 @@
 # Next Actions — Gemini PC Agent
 
-1. **[Commit / Release Batch `B-004`]**
-   - Commit and push Batch `B-004` (`REV-007`–`REV-010`) to `origin/main` when ready, and optionally restart the running MCP server during an idle window so the live runtime picks up the `B-004` hardening changes.
-2. **[Planned Feature Queue]**
-   - Implement `REV-006` / GitHub Issue `#2`: configurable tool output truncation limit and optional compact-output mode for long Gemini Web sessions.
+1. **[Post-`v1.8.0` Release & GitHub Follow-Up]**
+   - Monitor GitHub Actions (`Release Assets` and `security-gate`) on tag `v1.8.0` (`https://github.com/AmajinXLab/gemini-pc-agent/actions`).
+   - Publish GitHub Release `v1.8.0 - Gemini Agent` (once `Release Assets` attaches installers or via `releases/new`), reply on Issues `#2`, `#9`, and `#12` referencing `v1.8.0`, and close resolved issues.
+   - Enable GitHub Private Vulnerability Reporting under repository security settings.
+2. **[Live Node Maintenance]**
+   - Restart the Linux MCP/watchdog service during an idle window (when no active Gemini Web session is running) to activate `v1.8.0` fixes in runtime.

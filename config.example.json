@@ -6,6 +6,8 @@
     "port": 8767,
     "session_idle_timeout": 1800,
     "max_output_chars": 50000,
+    "compact_output": false,
+    "compact_output_chars": 8000,
     "stateless_http": true,
     "keep_alive_timeout": 120,
     "sync_command_soft_timeout": 12,

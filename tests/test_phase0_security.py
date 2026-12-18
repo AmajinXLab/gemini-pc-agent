@@ -614,7 +614,221 @@ async def run_phase0_checks() -> int:
             os.environ["GEMINI_AGENT_TOKEN"] = "test_agent_token_12345"
             redacted = security.sanitize_output("Output with test_agent_token_12345 inside")
             check("AC13: GEMINI_AGENT_TOKEN redacted", "test_agent_token_12345" not in redacted)
+
+            # B-005a checks: log newline escaping + redaction, fail-closed tunnel.expose, browser service_workers, run_command tier, read_file clipping
+            log_line = security.sanitize_log_detail("cmd=echo test_agent_token_12345\n[FAKE] injected")
+            check(
+                "AC13: sanitize_log_detail redacts secret and escapes newlines",
+                "test_agent_token_12345" not in log_line and "\n" not in log_line and "\\n" in log_line,
+                log_line,
+            )
+
+            bad_expose_cfg = {"version": 2, "tunnel": {"mode": "tailscale", "expose": "typo_val", "https_port": 443}}
+            validated_cfg = cfg._validate(bad_expose_cfg)
+            check(
+                "B-005a: invalid tunnel.expose fails closed to private",
+                validated_cfg["tunnel"]["expose"] == "private",
+                str(validated_cfg["tunnel"]),
+            )
+
+            browser_src = (ROOT / "tools" / "browser.py").read_text(encoding="utf-8")
+            check(
+                "B-005a: browser context blocks service workers",
+                'service_workers="block"' in browser_src,
+            )
+
+            rc_spec = ToolRegistry.get("run_command")
+            check(
+                "B-005a: run_command risk tier promoted to DESTRUCTIVE",
+                rc_spec is not None and rc_spec.risk_tier == RiskTier.DESTRUCTIVE,
+                str(rc_spec),
+            )
+
+            import server as mcp_srv
+            with tempfile.TemporaryDirectory() as td_big:
+                big_txt = Path(td_big) / "big_read_test.txt"
+                big_txt.write_text("A" * 60_000, encoding="utf-8")
+                raw_read = mcp_srv.read_file(str(big_txt), max_bytes=100_000)
+                check(
+                    "B-005a: read_file raw branch clips output at max_output_chars",
+                    len(raw_read) < 55_000 and "truncated" in raw_read,
+                    f"len={len(raw_read)}",
+                )
             del os.environ["GEMINI_AGENT_TOKEN"]
+
+            # B-005b checks: H1 shell scope bypass hardening, H2 protected credential file block,
+            # M7 cross-process approvals lock, M1 approval truncation banner & 8000-char args
+            import platform_os as pos_mod
+            with tempfile.TemporaryDirectory() as td_b05b:
+                td_b5p = Path(td_b05b)
+                orig_apr_dir = security.APPROVALS_DIR
+                orig_apr_file = security.APPROVALS_FILE
+                orig_logs_dir = security.LOGS_DIR
+                orig_action_log = security.ACTION_LOG
+                try:
+                    security.APPROVALS_DIR = td_b5p
+                    security.APPROVALS_FILE = td_b5p / "pending.json"
+                    security.LOGS_DIR = td_b5p
+                    security.ACTION_LOG = td_b5p / "actions.log"
+
+                    proj_dir = str((td_b5p / "proj").resolve())
+                    (td_b5p / "proj").mkdir(parents=True, exist_ok=True)
+
+                    h1_cross_blocked = [
+                        "ls ~root",
+                        "echo %WINDIR%",
+                        "Get-ChildItem $env:WINDIR",
+                        r"dir \\evil\share\secret",
+                        "type C:secret.txt",
+                        "cat ../outside.txt",
+                        'echo "${HOME:-/etc}"',
+                    ]
+                    for cmd in h1_cross_blocked:
+                        ok_scope, msg_scope = security._command_stays_in_projects(cmd, [proj_dir])
+                        check(f"B-005b H1 blocks bypass: {cmd}", not ok_scope, msg_scope)
+
+                    if not pos_mod.IS_WINDOWS:
+                        h1_posix_blocked = [
+                            "cat //etc/passwd",
+                            "cat</etc/passwd",
+                            "echo x >/tmp/x",
+                            "grep foo --file=/etc/passwd",
+                            "curl file:///etc/passwd",
+                        ]
+                        for cmd in h1_posix_blocked:
+                            ok_scope, msg_scope = security._command_stays_in_projects(cmd, [proj_dir])
+                            check(f"B-005b H1 blocks POSIX bypass: {cmd}", not ok_scope, msg_scope)
+
+                    h1_benign = [
+                        "ls -la",
+                        "curl https://example.com/api/v1",
+                        'cat "README.md"',
+                        "git log --format=%H%n -n 5",
+                    ]
+                    if not pos_mod.IS_WINDOWS:
+                        h1_benign.append("echo hello > /dev/null")
+                    for cmd in h1_benign:
+                        ok_scope, msg_scope = security._command_stays_in_projects(cmd, [proj_dir])
+                        check(f"B-005b H1 allows benign command: {cmd}", ok_scope, msg_scope)
+
+                    h2_blocked = [
+                        "cat secret-token.txt",
+                        "certutil -encode admin-token.txt out.b64",
+                        "base64 ./secrets/oauth_store.json",
+                        r'type "C:\path\admin-totp.txt"',
+                        "cat<oauth-password.txt",
+                    ]
+                    for cmd in h2_blocked:
+                        ok_cmd, msg_cmd = security.check_command(cmd)
+                        check(f"B-005b H2 blocks protected file ref: {cmd}", not ok_cmd, msg_cmd)
+
+                    ok_benign_cmd, msg_benign_cmd = security.check_command("echo hello world")
+                    check("B-005b H2 allows benign command", ok_benign_cmd, msg_benign_cmd)
+
+                    with security._approvals_cross_process_lock():
+                        lock_file = td_b5p / "pending.lock"
+                        check(
+                            "B-005b M7 creates >=1-byte temp .lock file dynamically",
+                            lock_file.exists() and lock_file.stat().st_size >= 1,
+                        )
+
+                    # Cross-process contention check: two child processes increment shared counter 5x each
+                    import subprocess
+                    counter_file = td_b5p / "counter.json"
+                    counter_file.write_text("0", encoding="utf-8")
+                    child_code = (
+                        "import sys, time\n"
+                        "from pathlib import Path\n"
+                        f"sys.path.insert(0, {str(ROOT)!r})\n"
+                        "import security\n"
+                        f"security.APPROVALS_DIR = Path({str(td_b5p)!r})\n"
+                        "security.APPROVALS_FILE = security.APPROVALS_DIR / 'pending.json'\n"
+                        f"counter_path = Path({str(counter_file)!r})\n"
+                        "for _ in range(5):\n"
+                        "    with security._approvals_cross_process_lock():\n"
+                        "        val = int(counter_path.read_text(encoding='utf-8'))\n"
+                        "        time.sleep(0.02)\n"
+                        "        counter_path.write_text(str(val + 1), encoding='utf-8')\n"
+                    )
+                    clean_env = os.environ.copy()
+                    clean_env.pop("PYTHONPATH", None)
+                    p1 = subprocess.Popen(
+                        [sys.executable, "-c", child_code],
+                        cwd=str(ROOT),
+                        env=clean_env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    p2 = subprocess.Popen(
+                        [sys.executable, "-c", child_code],
+                        cwd=str(ROOT),
+                        env=clean_env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    out1, err1 = p1.communicate(timeout=20)
+                    out2, err2 = p2.communicate(timeout=20)
+                    final_counter = int(counter_file.read_text(encoding="utf-8"))
+                    check(
+                        "B-005b M7 cross-process lock serializes concurrent processes (counter=10)",
+                        p1.returncode == 0 and p2.returncode == 0 and final_counter == 10,
+                        f"rc1={p1.returncode} rc2={p2.returncode} counter={final_counter} err1={err1!r} err2={err2!r}",
+                    )
+
+                    app_js_src = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+                    check(
+                        "B-005b UI preserves expanded approval state across poll re-renders",
+                        "expandedApprovalIds" in app_js_src and "expandedApprovalIds.has(it.id)" in app_js_src,
+                    )
+
+                    long_cmd = "echo " + ("x" * 250)
+                    preview = security.build_impact_preview("run_command", {"command": long_cmd})
+                    check(
+                        "B-005b M1 impact preview marks >180-char truncation",
+                        "[truncated; inspect full args below]" in preview,
+                        preview,
+                    )
+
+                    cmd_1500 = "e" * 1500
+                    args_1500, trunc_1500 = security._sanitize_args_for_queue_with_meta({"command": cmd_1500})
+                    check(
+                        "B-005b M1 preserves 1500-char command without truncation",
+                        args_1500["command"] == cmd_1500 and not trunc_1500,
+                    )
+
+                    cmd_8500 = "z" * 8500
+                    args_8500, trunc_8500 = security._sanitize_args_for_queue_with_meta({"command": cmd_8500})
+                    check(
+                        "B-005b M1 truncates >8000-char command and flags args_truncated",
+                        trunc_8500 and len(args_8500["command"]) > 8000 and "[8500 chars]" in args_8500["command"],
+                    )
+
+                    # Verify request_approval persists args_truncated under cross-process lock
+                    def _auto_approve():
+                        for _ in range(30):
+                            pending = [i for i in security.list_approvals() if i.get("status") == "pending"]
+                            if pending:
+                                security.decide_approval(pending[0]["id"], "approve")
+                                return
+                            time.sleep(0.05)
+
+                    approver = threading.Thread(target=_auto_approve, daemon=True)
+                    approver.start()
+                    ok_apr, msg_apr = security.request_approval("run_command", {"command": cmd_8500})
+                    approver.join(timeout=3.0)
+                    saved_aprs = security.list_approvals()
+                    check(
+                        "B-005b M1/M7 request_approval approves and stores args_truncated=True",
+                        ok_apr and len(saved_aprs) == 1 and saved_aprs[0].get("args_truncated") is True,
+                        f"ok={ok_apr} msg={msg_apr}",
+                    )
+                finally:
+                    security.APPROVALS_DIR = orig_apr_dir
+                    security.APPROVALS_FILE = orig_apr_file
+                    security.LOGS_DIR = orig_logs_dir
+                    security.ACTION_LOG = orig_action_log
 
             # === CRITERION 14: Isolated regression suite ===
             print("\n=== Criterion 14: Isolated Regression Suite ===")

@@ -309,6 +309,75 @@ def main() -> int:
                     resp.status_code == 200 and body.get("ok") is True and body.get("restart_required") is False and rt_after_put.get("expose") == "private",
                     f"status={resp.status_code}, restart_required={body.get('restart_required')}, rt_expose={rt_after_put.get('expose')}",
                 )
+
+            # Verify Cloudflare Quick Tunnel command, stale log truncation, URL sync, and mode-aware state
+            cf_logs = tmp_root / "logs"
+            cf_logs.mkdir(parents=True, exist_ok=True)
+            (cf_logs / "tunnel.log").write_text("https://old-stale-sub.trycloudflare.com\n", encoding="utf-8")
+            (cf_logs / "tunnel.err.log").write_text("stale err\n", encoding="utf-8")
+            captured_cf_cmds: list[list[str]] = []
+
+            class _FakePopen:
+                pid = 77777
+
+                def poll(self):
+                    return None
+
+            def _fake_cf_popen(cmd, **kwargs):
+                captured_cf_cmds.append(list(cmd))
+                for k in ("stdout", "stderr"):
+                    s = kwargs.get(k)
+                    if s is not None and hasattr(s, "close"):
+                        s.close()
+                return _FakePopen()
+
+            with (
+                patch.object(watchdog, "LOGS", cf_logs),
+                patch.object(watchdog, "BASE", tmp_root),
+                patch.object(watchdog, "_LAST_SYNCED_CF_URL", None),
+                patch.object(watchdog, "_cloudflared_bin", return_value="/usr/bin/cloudflared"),
+                patch.object(watchdog.subprocess, "Popen", side_effect=_fake_cf_popen),
+            ):
+                p_cf = watchdog.spawn_tunnel("cloudflare", 8767, 8767)
+                cf_cmd = captured_cf_cmds[-1] if captured_cf_cmds else []
+                check(
+                    "CLOUDFLARE: spawn_tunnel uses --protocol http2, 127.0.0.1, and truncates stale tunnel logs",
+                    p_cf is not None
+                    and "--protocol" in cf_cmd
+                    and "http2" in cf_cmd
+                    and "http://127.0.0.1:8767" in cf_cmd
+                    and (cf_logs / "tunnel.log").read_text(encoding="utf-8") == "",
+                    f"cmd={cf_cmd}",
+                )
+                (cf_logs / "tunnel.err.log").write_text(
+                    "INF +--------------------------------------+\nINF | https://fresh-quick-99.trycloudflare.com |\n",
+                    encoding="utf-8",
+                )
+                synced = watchdog.sync_cloudflare_public_url(cf_logs, tmp_root, token="tok123", auth_mode="oauth")
+                state_cf = json.loads((cf_logs / "state.json").read_text(encoding="utf-8"))
+                pub_txt = (tmp_root / "public-url.txt").read_text(encoding="utf-8").strip()
+                check(
+                    "CLOUDFLARE: sync_cloudflare_public_url writes fresh URL to public-url.txt and state.json",
+                    synced == "https://fresh-quick-99.trycloudflare.com"
+                    and pub_txt == "https://fresh-quick-99.trycloudflare.com/mcp"
+                    and state_cf.get("mode") == "cloudflare"
+                    and state_cf.get("url") == "https://fresh-quick-99.trycloudflare.com",
+                    f"synced={synced}, pub={pub_txt}, state={state_cf}",
+                )
+
+            stale_state = tmp_root / "logs" / "state.json"
+            stale_state.write_text(json.dumps({"mode": "tailscale", "url": "https://old.ts.net"}), encoding="utf-8")
+            missing_url_file = tmp_root / "missing-public-url.txt"
+            with (
+                patch.object(admin, "STATE_FILE", stale_state),
+                patch.object(admin, "URL_FILE", missing_url_file),
+                patch.object(cfg, "load", lambda path=tmp_cfg_path, *, force=False: {**orig_load(tmp_cfg_path, force=force), "tunnel": {"mode": "cloudflare", "expose": "private", "https_port": 443}}),
+            ):
+                check(
+                    "ADMIN: _public_base_url ignores mismatched tailscale state.json when tunnel.mode=cloudflare",
+                    admin._public_base_url() is None,
+                    f"got={admin._public_base_url()}",
+                )
         finally:
             cfg.CONFIG_FILE = orig_cfg_file
             cfg._cached_mtime = orig_mtime

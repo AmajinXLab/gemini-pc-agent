@@ -191,8 +191,21 @@ function Stop-ProcessesGracefully {
         }
 
     if ($IncludeTunnel) {
+        $ownedTunnelPid = $null
+        $wdStateFile = Join-Path $Logs "watchdog-state.json"
+        if (Test-Path $wdStateFile) {
+            try {
+                $oldState = Get-Content $wdStateFile -Raw | ConvertFrom-Json
+                if ($oldState.tunnel_pid) { $ownedTunnelPid = [int]$oldState.tunnel_pid }
+            } catch { }
+        }
         Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue |
-            ForEach-Object { if ($_.ProcessId) { [void]$tunnelPids.Add([int]$_.ProcessId) } }
+            ForEach-Object {
+                $quickTunnel = [string]$_.CommandLine -match "(?i)--url\s+http://(?:localhost|127\.0\.0\.1):$Port(?:\s|$)"
+                if ($_.ProcessId -and ($_.ProcessId -eq $ownedTunnelPid -or $quickTunnel)) {
+                    [void]$tunnelPids.Add([int]$_.ProcessId)
+                }
+            }
     }
 
     # Stop watchdog first so it cannot respawn server.py while it is draining gracefully.
@@ -459,6 +472,12 @@ if (Test-Path $VenvPython) {
 
 # Stop previous instance ONLY after preflight & Tailscale checks succeed.
 Stop-ProcessesGracefully -IncludeTunnel:($Mode -ne "tailscale")
+
+if ($Mode -eq "cloudflare") {
+    foreach ($tunnelLogPath in @((Join-Path $Logs "tunnel.log"), (Join-Path $Logs "tunnel.err.log"))) {
+        try { [System.IO.File]::WriteAllText($tunnelLogPath, "", (New-Object System.Text.UTF8Encoding $false)) } catch { }
+    }
+}
 
 # --- watchdog ----------------------------------------------------------------
 # Spawned via WMI so it is NOT tied to this script's job object and survives

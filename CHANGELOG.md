@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [1.8.0] — 2026-12-18
+
+### Configurable Output Truncation & Compact Output Mode (`Batch B-006` / `REV-006`)
+- `config.py`, `config.example.json`, `web/index.html`: added `server.compact_output` (`False` by default) and `server.compact_output_chars` (`8000` default, clamped `500`–`50000`) alongside validated hot-reload `server.max_output_chars` (`500`–`200000`), and moved output controls into a dedicated **Tool Output & Context Guard (`Hot-Reload`)** fieldset in Dashboard Settings (Issue `#2`, `REV-006`).
+- `server.py`, `tests/test_compact_output.py`: implemented hot-reload `_effective_output_settings()`, `_compact_text()` (ANSI/CRLF/whitespace noise stripping), head+tail compact clipping, central `PolicyFastMCP.call_tool()` output shaping (`_shape_tool_result()` / `_shape_content_blocks()`) that enforces cumulative text budgets while preserving `ImageContent`, `pending_approval` dicts, and valid minified JSON for `agent_bootstrap`/`prompt_list`/`prompt_get`, plus `read_file` cache-key awareness (`18/18` checks passing).
+
+### Shell Containment, Token Protection & Approval Locking (`Batch B-005b` / `REV-016`–`REV-017`)
+- `security.py`, `SECURITY.md`, `tests/test_phase0_security.py`: hardened `_command_stays_in_projects()` with `_tokenize_shell_for_scope()` (splitting redirections/chains `<`, `>`, `>>`, `;`, `|`, `&`, `(`, `)`, `,` while blocking `//` POSIX root bypasses, `..`, `~`/`~user`, `%VAR%`, `$env:`, `$HOME`, UNC paths, and drive-relative `C:file` escapes), blocked references to `HARD_PROTECTED_FILENAMES` inside `check_command()`, and documented OS user-boundary semantics in `SECURITY.md` (Issue `#9` `H1`/`H2`, `REV-016`).
+- `security.py`, `web/app.js`, `tests/test_phase0_security.py`: added `_approvals_cross_process_lock()` (`fcntl.flock` on POSIX / `msvcrt.locking` on Windows over dynamic `APPROVALS_FILE.with_suffix(".lock")`) for `list_approvals()`, `decide_approval()`, and `request_approval()`, preserved up to `8000` command chars (`2000` for other keys) with `args_truncated` persistence, surfaced truncation notices in `build_impact_preview()` and the Approvals UI (including expandable `Show full args`/`Collapse` toggle and `EXPIRED (RETRY REQUIRED)` guidance for `pending_ticket` rows) (Issue `#9` `M7`/`M1`, `REV-017`).
+
+### Cloudflare Quick Tunnel & Security Quick Wins (`Batch B-005a` / `REV-011`–`REV-015`, `REV-018`)
+- `watchdog.py`, `start.sh`, `start.ps1`, `oauth_server.py`, `admin.py`, `tests/test_tailscale_isolation.py`: invoked `cloudflared` with `--protocol http2` and `http://127.0.0.1:<port>`, cleared stale `tunnel.log`/`tunnel.err.log` before Quick Tunnel restarts, scoped Windows `cloudflared.exe` teardown, synced live `trycloudflare.com` URLs to `public-url.txt`/`logs/state.json` and OAuth metadata, and prevented stale `state.json` modes from overriding the active tunnel mode (Issue `#12`, `REV-011`).
+- `tools/browser.py`, `config.py`, `tests/test_phase0_security.py`: blocked service workers (`service_workers="block"`) inside Playwright browser contexts and coerced invalid `tunnel.expose` values fail-closed to `"private"` (Issue `#9` `M5`/`M4`, `REV-012`).
+- `security.py`, `server.py`: added `sanitize_log_detail()` to redact secrets and escape raw newlines before writing to `logs/actions.log` (Issue `#9` `M2`/Low, `REV-013`).
+- `server.py`, `tests/test_oauth21.py`: trimmed local host/executable/node reconnaissance details from unauthenticated `/health` responses (Issue `#9` `M3`, `REV-014`).
+- `oauth_server.py`, `tests/test_oauth21.py`: stopped trusting raw `X-Forwarded-For` headers by default in `_client_ip()` for OAuth login/DCR throttling and pruned stale orphan DCR clients older than 30 days (Issue `#9` `M6`, `REV-015`).
+- `tool_registry.py`, `server.py`, `tests/test_phase0_security.py`: promoted `run_command` to `RiskTier.DESTRUCTIVE` and applied consistent output clipping to the `read_file` raw branch (Issue `#9` Low, `REV-018`).
+
 ### Linux/Wayland, Startup Auth & CI Hardening (`Batch B-004` / `REV-007`–`REV-010`)
 - `platform_os.py`, `tests/test_linux_parity.py`: preserved and reconstructed `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_SESSION_TYPE`, and `XDG_CURRENT_DESKTOP` in Linux `gui_env()` and `ensure_display_env()` so Wayland clipboard (`wl-clipboard`) and desktop notifications (`notify-send`) work reliably under `systemd --user` while keeping `_SAFE_ENV_VARS` strict and secrets stripped (`REV-007`).
 - `server.py`, `tests/test_auth.py`: added `_is_loopback_host()` and `validate_startup_auth_binding()` fail-closed guard in both `build_app()` and `__main__` to reject non-loopback `HOST` binds when authentication is disabled unless explicitly opted in via `GEMINI_AGENT_ALLOW_UNAUTH_NETWORK=1` (`REV-008`).

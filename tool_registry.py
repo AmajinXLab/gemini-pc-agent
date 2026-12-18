@@ -88,7 +88,7 @@ class ToolRegistry:
             ToolSpec("read_image", "File", RiskTier.READ_ONLY, ScopeKind.FILE, path_args=("path",), read_only_hint=True),
 
             # Shell / Job tools
-            ToolSpec("run_command", "Shell", RiskTier.MUTATING, ScopeKind.SHELL, path_args=("cwd",), mutates_state=True, read_only_hint=False),
+            ToolSpec("run_command", "Shell", RiskTier.DESTRUCTIVE, ScopeKind.SHELL, path_args=("cwd",), mutates_state=True, read_only_hint=False),
             ToolSpec("start_job", "Shell", RiskTier.MUTATING, ScopeKind.SHELL, path_args=("cwd",), mutates_state=True, read_only_hint=False),
             ToolSpec("get_job_output", "Shell", RiskTier.READ_ONLY, ScopeKind.NONE, read_only_hint=True),
             ToolSpec("list_jobs", "Shell", RiskTier.READ_ONLY, ScopeKind.NONE, read_only_hint=True),
