@@ -227,6 +227,30 @@ async def run_m4_tests() -> int:
                 str(way_caps),
             )
 
+            pure_way_caps = capabilities.detect_platform_capabilities(
+                is_windows=False, is_linux=True, is_macos=False,
+                display_env={"session_type": "wayland", "display": "", "wayland_display": "wayland-0"},
+                which_fn=lambda b: "/usr/bin/wl-copy" if b in {"wl-copy", "wl-paste"} else None,
+                has_module_fn=lambda m: m in {"PIL", "mss", "pyautogui", "playwright"},
+            )
+            check(
+                "L2: Pure Wayland without grim or DISPLAY disables screenshot instead of false-positive PIL/mss",
+                not pure_way_caps["screenshot"] and pure_way_caps["screenshot_backend"] == "none",
+                str(pure_way_caps),
+            )
+
+            xway_caps = capabilities.detect_platform_capabilities(
+                is_windows=False, is_linux=True, is_macos=False,
+                display_env={"session_type": "wayland", "display": ":0", "wayland_display": "wayland-0"},
+                which_fn=lambda b: "/usr/bin/wl-copy" if b in {"wl-copy", "wl-paste"} else None,
+                has_module_fn=lambda m: m in {"PIL", "playwright"},
+            )
+            check(
+                "L2: Wayland with XWayland DISPLAY reports xwayland_pillow when grim is absent",
+                xway_caps["screenshot"] and xway_caps["screenshot_backend"] == "xwayland_pillow",
+                str(xway_caps),
+            )
+
             headless_caps = capabilities.detect_platform_capabilities(
                 is_windows=False, is_linux=True, is_macos=False,
                 display_env={"session_type": "headless", "display": "", "wayland_display": ""},
@@ -435,6 +459,32 @@ async def run_m4_tests() -> int:
                         "GEMINI_AGENT_TOKEN" not in admin_env,
                         str(admin_env),
                     )
+
+            with (
+                mock.patch.object(pos, "IS_WINDOWS", False),
+                mock.patch.object(pos, "IS_LINUX", True),
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "XDG_RUNTIME_DIR": "/run/user/1000",
+                        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+                        "XDG_SESSION_TYPE": "wayland",
+                        "XDG_CURRENT_DESKTOP": "ubuntu:GNOME",
+                        "GEMINI_AGENT_TOKEN": "gpa_secret_should_strip",
+                    },
+                    clear=False,
+                ),
+            ):
+                lin_gui = pos.gui_env()
+                check(
+                    "L4: Linux gui_env preserves Wayland/D-Bus session vars while stripping secrets",
+                    lin_gui.get("XDG_RUNTIME_DIR") == "/run/user/1000"
+                    and lin_gui.get("DBUS_SESSION_BUS_ADDRESS") == "unix:path=/run/user/1000/bus"
+                    and lin_gui.get("XDG_SESSION_TYPE") == "wayland"
+                    and lin_gui.get("XDG_CURRENT_DESKTOP") == "ubuntu:GNOME"
+                    and "GEMINI_AGENT_TOKEN" not in lin_gui,
+                    str(lin_gui),
+                )
 
             # === L5: Multi-Node Health / Dashboard / Static UI Parity ===
             print("\n=== L5: Dashboard & Multi-Node Parity ===")

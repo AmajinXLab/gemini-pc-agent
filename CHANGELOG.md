@@ -1,5 +1,17 @@
 # Changelog — Gemini PC Agent
 
+## [Unreleased]
+
+### Linux/Wayland, Startup Auth & CI Hardening (`Batch B-004` / `REV-007`–`REV-010`)
+- `platform_os.py`, `tests/test_linux_parity.py`: preserved and reconstructed `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_SESSION_TYPE`, and `XDG_CURRENT_DESKTOP` in Linux `gui_env()` and `ensure_display_env()` so Wayland clipboard (`wl-clipboard`) and desktop notifications (`notify-send`) work reliably under `systemd --user` while keeping `_SAFE_ENV_VARS` strict and secrets stripped (`REV-007`).
+- `server.py`, `tests/test_auth.py`: added `_is_loopback_host()` and `validate_startup_auth_binding()` fail-closed guard in both `build_app()` and `__main__` to reject non-loopback `HOST` binds when authentication is disabled unless explicitly opted in via `GEMINI_AGENT_ALLOW_UNAUTH_NETWORK=1` (`REV-008`).
+- `capabilities.py`, `tests/test_linux_parity.py`: removed the unused `mss` screenshot branch and made Wayland screenshot detection session-aware (requiring `grim` on pure Wayland and explicitly labeling `xwayland_*` fallbacks only when `DISPLAY` is also present) (`REV-009`).
+- `requirements.txt`, `.github/workflows/security-gate.yml`: documented supported Python versions (`Windows 3.11–3.13; Linux 3.11–3.14`) and added `ubuntu-latest` Python `3.14` to the CI matrix (`REV-010`).
+
+### Repository Hygiene & Documentation
+- `.gitattributes`, `.gitignore`: normalized repository line endings (`* text=auto`, `*.sh text eol=lf`) and ignored local `promo-video/` assets.
+- `docs/REVISIONS.md`, `docs/CURRENT-STATE.md`, `docs/NEXT-ACTIONS.md`, `docs/SESSION-LOG.md`: recorded `REV-005` released status, queued `REV-006`, logged and completed `B-004` (`REV-007`–`REV-010`), and updated state/session continuity docs for the Linux PC server setup.
+
 ## [1.7.0] — 2026-12-12
 
 ### OAuth 2.1 + PKCE `S256` Authentication (`#4`, `#5`)

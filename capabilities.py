@@ -114,15 +114,29 @@ def detect_platform_capabilities(
     elif not has_display:
         screenshot = False
         screenshot_backend = "none"
-    elif display_server == "wayland" and which("grim"):
-        screenshot = True
-        screenshot_backend = "grim"
+    elif display_server == "wayland":
+        if which("grim"):
+            screenshot = True
+            screenshot_backend = "grim"
+        elif bool(disp.get("display")):
+            if which("scrot"):
+                screenshot = True
+                screenshot_backend = "xwayland_scrot"
+            elif has_mod("PIL"):
+                screenshot = True
+                screenshot_backend = "xwayland_pillow"
+            elif has_mod("pyautogui"):
+                screenshot = True
+                screenshot_backend = "xwayland_pyautogui"
+            else:
+                screenshot = False
+                screenshot_backend = "none"
+        else:
+            screenshot = False
+            screenshot_backend = "none"
     elif which("scrot"):
         screenshot = True
         screenshot_backend = "scrot"
-    elif has_mod("mss"):
-        screenshot = True
-        screenshot_backend = "mss"
     elif has_mod("PIL"):
         screenshot = True
         screenshot_backend = "pillow"

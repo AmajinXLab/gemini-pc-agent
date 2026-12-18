@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ctypes
 import hmac
+import ipaddress
 import os
 import shlex
 import shutil
@@ -1476,6 +1477,13 @@ def build_app(*, auth_mode_override: str | None = None) -> Starlette:
         auth_mode_override if auth_mode_override is not None else cfg.get("auth.mode", "oauth")
     ).strip().lower()
     use_oauth = auth_mode == "oauth"
+    bind_ok, bind_err = validate_startup_auth_binding(
+        HOST,
+        use_oauth=use_oauth,
+        mcp_token=MCP_TOKEN,
+    )
+    if not bind_ok:
+        raise RuntimeError(bind_err)
 
     async def health(_request: Request) -> JSONResponse:
         caps = capabilities.get_platform_capabilities()
@@ -1533,12 +1541,64 @@ def build_app(*, auth_mode_override: str | None = None) -> Starlette:
     return app
 
 
+def _is_loopback_host(host: str) -> bool:
+    """Return True if host refers to loopback (localhost, 127.0.0.0/8, ::1)."""
+    clean = (host or "").strip()
+    if clean.startswith("[") and clean.endswith("]"):
+        clean = clean[1:-1]
+    if not clean:
+        return False
+    if clean.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_startup_auth_binding(
+    host: str,
+    *,
+    use_oauth: bool,
+    mcp_token: str,
+    allow_unauth_network: bool | None = None,
+) -> tuple[bool, str]:
+    """Fail closed if binding a non-loopback host without auth unless explicitly opted in."""
+    if use_oauth or bool((mcp_token or "").strip()) or _is_loopback_host(host):
+        return True, ""
+    if allow_unauth_network is None:
+        allow_unauth = os.environ.get("GEMINI_AGENT_ALLOW_UNAUTH_NETWORK", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+    else:
+        allow_unauth = bool(allow_unauth_network)
+    if allow_unauth:
+        return True, ""
+    return (
+        False,
+        f"Refusing to bind non-loopback host '{host}' without authentication "
+        "(set GEMINI_AGENT_TOKEN, enable OAuth 2.1, bind 127.0.0.1, or opt in explicitly "
+        "with GEMINI_AGENT_ALLOW_UNAUTH_NETWORK=1).",
+    )
+
+
 if __name__ == "__main__":
-    app = build_app()
     _active_auth_mode = str(cfg.get("auth.mode", "oauth") or "oauth").strip().lower()
+    _use_oauth = bool(cfg.get("auth.enabled", True)) and _active_auth_mode == "oauth"
+    _bind_ok, _bind_err = validate_startup_auth_binding(
+        HOST,
+        use_oauth=_use_oauth,
+        mcp_token=MCP_TOKEN,
+    )
+    if not _bind_ok:
+        print(f"ERROR: {_bind_err}", file=sys.stderr, flush=True)
+        sys.exit(2)
+    app = build_app()
     _auth_banner = (
         "OAuth 2.1 (PKCE S256)"
-        if _active_auth_mode == "oauth"
+        if _use_oauth
         else ("bearer token" if MCP_TOKEN else "NONE (open endpoint)")
     )
     print(f"{SERVER_NAME} listening on http://{HOST}:{PORT}", flush=True)

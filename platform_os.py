@@ -183,6 +183,34 @@ def detect_display_env() -> dict[str, str]:
     }
 
 
+def _detect_linux_session_vars() -> dict[str, str]:
+    """Return non-secret Linux desktop/session env vars needed by Wayland/D-Bus GUI helpers."""
+    if IS_WINDOWS:
+        return {}
+    found: dict[str, str] = {}
+    xdg_runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if not xdg_runtime and IS_LINUX and hasattr(os, "getuid"):
+        candidate = Path(f"/run/user/{os.getuid()}")
+        if candidate.is_dir():
+            xdg_runtime = str(candidate)
+    if xdg_runtime:
+        found["XDG_RUNTIME_DIR"] = xdg_runtime
+
+    dbus_addr = os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").strip()
+    if not dbus_addr and xdg_runtime:
+        bus_sock = Path(xdg_runtime) / "bus"
+        if bus_sock.exists():
+            dbus_addr = f"unix:path={bus_sock}"
+    if dbus_addr:
+        found["DBUS_SESSION_BUS_ADDRESS"] = dbus_addr
+
+    for key in ("XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP"):
+        val = os.environ.get(key, "").strip()
+        if val:
+            found[key] = val
+    return found
+
+
 def gui_env() -> dict[str, str]:
     """Return a safe environment for GUI applications with detected X11/Wayland vars."""
     # Start with filtered safe environment
@@ -198,11 +226,14 @@ def gui_env() -> dict[str, str]:
         xauth = Path.home() / ".Xauthority"
         if xauth.exists():
             env["XAUTHORITY"] = str(xauth)
+    for k, v in _detect_linux_session_vars().items():
+        if not env.get(k):
+            env[k] = v
     return env
 
 
 def ensure_display_env() -> dict[str, str]:
-    """Populate DISPLAY / WAYLAND_DISPLAY / XAUTHORITY into os.environ on Linux if missing."""
+    """Populate DISPLAY / WAYLAND_DISPLAY / XAUTHORITY / session vars into os.environ on Linux if missing."""
     info = detect_display_env()
     if IS_WINDOWS:
         return info
@@ -214,6 +245,10 @@ def ensure_display_env() -> dict[str, str]:
         xauth = Path.home() / ".Xauthority"
         if xauth.exists():
             os.environ["XAUTHORITY"] = str(xauth)
+    session_vars = _detect_linux_session_vars()
+    for k in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+        if session_vars.get(k) and not os.environ.get(k):
+            os.environ[k] = session_vars[k]
     return info
 
 

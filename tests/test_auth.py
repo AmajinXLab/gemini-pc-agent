@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -83,6 +84,48 @@ async def isolated_main() -> int:
     if not stripped_ok:
         failures += 1
     print(f"  {'PASS' if stripped_ok else 'FAIL'}  {'path token strip':18s} -> paths={seen_paths}")
+
+    bind_cases = [
+        ("loopback 127.0.0.1 no auth", "127.0.0.1", False, "", False, True),
+        ("loopback localhost no auth", "localhost", False, "", False, True),
+        ("loopback [::1] no auth", "[::1]", False, "", False, True),
+        ("0.0.0.0 no auth", "0.0.0.0", False, "", False, False),
+        ("LAN IP no auth", "192.168.1.50", False, "", False, False),
+        ("0.0.0.0 with token", "0.0.0.0", False, fake_tok, False, True),
+        ("0.0.0.0 with oauth", "0.0.0.0", True, "", False, True),
+        ("0.0.0.0 opt-in unauth", "0.0.0.0", False, "", True, True),
+    ]
+    for label, host, use_oauth, tok, opt_in, expected_ok in bind_cases:
+        ok_bind, err_bind = mcp_server.validate_startup_auth_binding(
+            host,
+            use_oauth=use_oauth,
+            mcp_token=tok,
+            allow_unauth_network=opt_in,
+        )
+        passed = ok_bind == expected_ok
+        if not passed:
+            failures += 1
+        print(f"  {'PASS' if passed else 'FAIL'}  {label:26s} -> ok={ok_bind} (expected={expected_ok}) {err_bind[:40]}")
+
+    prev_host = mcp_server.HOST
+    prev_token = mcp_server.MCP_TOKEN
+    prev_opt = os.environ.pop("GEMINI_AGENT_ALLOW_UNAUTH_NETWORK", None)
+    build_blocked = False
+    try:
+        mcp_server.HOST = "0.0.0.0"
+        mcp_server.MCP_TOKEN = ""
+        try:
+            mcp_server.build_app(auth_mode_override="token")
+        except RuntimeError as exc:
+            build_blocked = "Refusing to bind non-loopback host" in str(exc)
+    finally:
+        mcp_server.HOST = prev_host
+        mcp_server.MCP_TOKEN = prev_token
+        if prev_opt is not None:
+            os.environ["GEMINI_AGENT_ALLOW_UNAUTH_NETWORK"] = prev_opt
+    if not build_blocked:
+        failures += 1
+    print(f"  {'PASS' if build_blocked else 'FAIL'}  {'build_app non-loopback':26s} -> blocked={build_blocked}")
 
     ok_delta, diffs = verify_zero_production_delta(HARNESS_ROOT, prod_before)
     if not ok_delta:

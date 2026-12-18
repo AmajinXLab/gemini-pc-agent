@@ -170,3 +170,20 @@
   - Fixed `config.py` v1→v2 pending-migration backup spam (`create_backup=False` on preview), added Admin Dashboard `#migrationBanner` consent UI (`web/index.html`, `web/app.js`), fixed `start.ps1 -Status` `Get-PublicUrl`, and fixed CI test portability (`tests/test_guardrails.py`, `tests/test_phase8_context.py`, `tests/test_phase3.py`).
   - `Cross-Platform CI` run `47736025344` passed 100% on both `ubuntu-latest` (`1m36s`) and `windows-latest` (`2m38s`); live Windows MCP `initialize` & `tools/list` verified returning `62` tools.
   - Bumped `VERSION` to `1.5.0`, finalized `CHANGELOG.md` and `docs/TASKS.md` (`T-022` → `DONE`), tagged `v1.5.0`, and published GitHub Release `v1.5.0 - Gemini Agent` via `gh`.
+
+## 2026-12-18 — Linux PC Server Migration Audit, Hardening & Codex Read-Only Review
+- **Focus:** Migrate and validate production node on Linux PC server (`LinuxPCAgent`), clean up repository EOL churn and local artifacts, harden runtime permissions/autostart, and run an independent read-only Codex CLI analysis.
+- **Completed & Verified:**
+  - Rebuilt local `.venv` on Python `3.14.4` (`mcp==1.30.0`, `starlette==1.10.0`, `uvicorn==0.55.0`, `playwright==1.65.3`, `pillow==13.0.0`) and installed Playwright Chromium headless binary (`PLAYWRIGHT_OK`).
+  - Normalized repository line endings via `.gitattributes` (`* text=auto`, `*.sh text eol=lf`), ignored `promo-video/` in `.gitignore`, and pushed housekeeping/state doc updates (`febd352` on `main`).
+  - Configured Tailscale Funnel on HTTPS port `8443` (keeping port `443` free), tightened sensitive file permissions (`chmod 600` on token/config files), enabled `systemd --user` login autostart (`linger: yes`), updated local `config.json` (`notifications.provider: "linux"` + Linux denylist paths), and installed Linux desktop CLI helpers (`wl-clipboard`, `xclip`, `wmctrl`, `xdotool`).
+  - Verified full test & diagnostic health: `29/29` suites in `tests/` **PASS** (`FAIL=0`), `release_gate.py` **PASS**, `node --check web/app.js` **OK**, and `doctor.py` **`PASS=18, WARN=1, FAIL=0`** (only `WARN` is expected `tailscale_tunnel owned_match` on port `8443`).
+- **Codex Read-Only Analysis (`2026-12-18`):**
+  - Executed `codex-analyze` (`read-only` sandbox, no secret inspection, no edits) and verified all four findings directly against source code (`F-01`–`F-04`), logging them as `REV-007`–`REV-010` (`Queued`) in `docs/REVISIONS.md`.
+- **Handoff Notes:** Live runtime (`watchdog`, `server`, `admin`, Tailscale Funnel `:8443`) remained uninterrupted. Ready for user selection of which queued revisions (`REV-006`–`REV-010`) to plan and implement next.
+- **Batch `B-004` (`REV-007`–`REV-010`) Implemented & Verified:**
+  - `platform_os.py`: Added `_detect_linux_session_vars()` and preserved/reconstructed `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_SESSION_TYPE`, and `XDG_CURRENT_DESKTOP` in Linux `gui_env()` / `ensure_display_env()` while keeping `_SAFE_ENV_VARS` strict and secrets stripped.
+  - `server.py`: Added `_is_loopback_host()` and `validate_startup_auth_binding()` fail-closed guard refusing non-loopback `HOST` binds when auth is disabled unless `GEMINI_AGENT_ALLOW_UNAUTH_NETWORK=1` is set.
+  - `capabilities.py`: Removed unused `mss` branch and made Wayland screenshot detection session-aware (requires `grim` on pure Wayland; reports `xwayland_*` fallbacks only when `DISPLAY` is also present).
+  - `requirements.txt` & `.github/workflows/security-gate.yml`: Documented Python `3.11`–`3.14` support and added `ubuntu-latest` Python `3.14` to the CI matrix.
+  - Verified with `compileall`, `release_gate.py` (`PASS`), all `29/29` test suites (`PASS`, including new tests in `tests/test_linux_parity.py` and `tests/test_auth.py`), and `doctor.py` (`PASS=18, WARN=1, FAIL=0`); live services left untouched pending user commit/restart decision.
