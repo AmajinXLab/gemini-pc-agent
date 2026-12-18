@@ -36,6 +36,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,7 @@ import process_supervisor
 import profiles as profiles_mod
 import security
 import tailscale_manager as tsm
+import tool_registry as tr
 import watchdog
 from tools import jobs as jobs_mod
 from tools import mcp_bridge as mcp_bridge_mod
@@ -831,6 +833,9 @@ async def api_tools_get(request: Request) -> JSONResponse:
     overrides = (c.get("security", {}) or {}).get("tool_policy") or {}
     counts = await asyncio.to_thread(_tool_counts_7d)
     caps = capabilities.get_platform_capabilities()
+    qparams = getattr(request, "query_params", None) or {}
+    force_refresh = str(qparams.get("refresh", "")).strip().lower() in ("1", "true", "yes")
+
     rows = []
     for meta in security.TOOL_CATALOG:
         name = meta["name"]
@@ -839,6 +844,8 @@ async def api_tools_get(request: Request) -> JSONResponse:
             {
                 "name": name,
                 "category": meta["category"],
+                "source": "builtin",
+                "server_id": "",
                 "read_only": meta["read_only"],
                 "policy": security.effective_policy(name, c),
                 "override": overrides.get(name, ""),
@@ -847,9 +854,53 @@ async def api_tools_get(request: Request) -> JSONResponse:
                 "unavailable_reason": reason_cap,
             }
         )
+
+    # Discover and include external MCP tools (e.g. dc__read_file, dc__write_file, dc__edit_block)
+    ext_descriptions: dict[str, str] = {}
+    try:
+        discovered = await mcp_bridge_mod.list_external_tools(force_refresh=force_refresh)
+        for tool_obj in discovered or []:
+            tname = getattr(tool_obj, "name", "")
+            if tname:
+                ext_descriptions[tname] = str(getattr(tool_obj, "description", "") or "")
+    except Exception:
+        pass
+
+    ext_specs = sorted(
+        tr.ToolRegistry.list_by_source("external_mcp"),
+        key=lambda sp: sp.name,
+    )
+    external_tool_count = 0
+    for spec in ext_specs:
+        sid = spec.external_server_id or ""
+        if not tr.ToolRegistry.is_external_server_enabled(sid):
+            continue
+        external_tool_count += 1
+        rows.append(
+            {
+                "name": spec.name,
+                "category": f"External MCP ({sid})" if sid else "External MCP",
+                "source": "external_mcp",
+                "server_id": sid,
+                "read_only": spec.risk_tier == tr.RiskTier.READ_ONLY,
+                "risk_tier": spec.risk_tier.value,
+                "mutates_state": bool(spec.mutates_state),
+                "policy": security.effective_policy(spec.name, c),
+                "override": overrides.get(spec.name, ""),
+                "calls_7d": counts.get(spec.name, 0),
+                "available": True,
+                "unavailable_reason": "",
+                "description": ext_descriptions.get(spec.name, ""),
+                "path_args": list(spec.path_args),
+                "command_args": list(spec.command_args),
+                "undo_kind": spec.undo_kind,
+            }
+        )
+
     return JSONResponse(
         {
             "tools": rows,
+            "external_tool_count": external_tool_count,
             "default_policy": c["security"]["default_policy"],
             "require_approval": bool(c["security"].get("require_approval", False)),
             "capabilities": caps,
@@ -872,11 +923,42 @@ async def api_tools_policy_put(request: Request) -> JSONResponse:
 
     preset = str(body.get("preset", "")).strip().lower()
     if preset:
+        scope = str(body.get("scope", "all")).strip().lower()
+        if scope not in ("all", "builtin", "external"):
+            return JSONResponse({"error": f"unknown scope: {scope}"}, status_code=400)
+
+        builtin_names = set(security.TOOL_META_BY_NAME.keys())
+        ext_overrides_existing = {k: v for k, v in overrides.items() if k not in builtin_names}
+
+        async def _enabled_external_tool_names() -> list[str]:
+            if not tr.ToolRegistry.list_by_source("external_mcp"):
+                try:
+                    await mcp_bridge_mod.list_external_tools()
+                except Exception:
+                    pass
+            return sorted(
+                sp.name
+                for sp in tr.ToolRegistry.list_by_source("external_mcp")
+                if tr.ToolRegistry.is_external_server_enabled(sp.external_server_id or "")
+            )
+
+        external_updated = 0
         if preset == "all_ask":
-            sec["default_policy"] = "ask"
-            overrides = {}
+            if scope == "external":
+                ext_names = await _enabled_external_tool_names()
+                for tname in ext_names:
+                    overrides[tname] = "ask"
+                external_updated = len(ext_names)
+            elif scope == "builtin":
+                sec["default_policy"] = "ask"
+                overrides = dict(ext_overrides_existing)
+            else:
+                sec["default_policy"] = "ask"
+                ext_names = await _enabled_external_tool_names()
+                overrides = {tname: "ask" for tname in ext_names}
+                external_updated = len(ext_names)
         elif preset == "read_only":
-            # Phase 0: Unified read_only - deny by default, allow only read-only tools
+            # Phase 0: Unified read_only - deny by default, allow only read-only built-in tools
             # Preserve existing Access Scope restrictions (don't widen to full)
             sec["default_policy"] = "deny"
             sec["require_approval"] = False
@@ -890,24 +972,61 @@ async def api_tools_policy_put(request: Request) -> JSONResponse:
             cur_scope.setdefault("restrict_global_gui", True)
             sec["access_scope"] = cur_scope
         elif preset == "all_allow":
-            sec["default_policy"] = "allow"
-            sec["require_approval"] = False
-            overrides = {}
+            if scope == "external":
+                ext_names = await _enabled_external_tool_names()
+                for tname in ext_names:
+                    overrides[tname] = "allow"
+                external_updated = len(ext_names)
+            elif scope == "builtin":
+                sec["default_policy"] = "allow"
+                sec["require_approval"] = False
+                overrides = dict(ext_overrides_existing)
+            else:
+                sec["default_policy"] = "allow"
+                sec["require_approval"] = False
+                ext_names = await _enabled_external_tool_names()
+                overrides = {tname: "allow" for tname in ext_names}
+                external_updated = len(ext_names)
+        elif preset == "all_deny":
+            if scope == "external":
+                overrides = {k: v for k, v in overrides.items() if k in builtin_names}
+                ext_names = await _enabled_external_tool_names()
+                external_updated = len(ext_names)
+            elif scope == "builtin":
+                sec["default_policy"] = "deny"
+                overrides = dict(ext_overrides_existing)
+            else:
+                sec["default_policy"] = "deny"
+                overrides = {}
         elif preset == "reset":
-            sec["default_policy"] = "allow"
-            sec["require_approval"] = False
-            overrides = {}
+            if scope == "external":
+                overrides = {k: v for k, v in overrides.items() if k in builtin_names}
+            else:
+                sec["default_policy"] = "allow"
+                sec["require_approval"] = False
+                overrides = {}
         else:
             return JSONResponse({"error": f"unknown preset: {preset}"}, status_code=400)
         sec["tool_policy"] = overrides
         cfg.save(c)
-        _audit("admin_tool_policy", f"preset={preset}")
-        return JSONResponse({"ok": True, "preset": preset})
+        _audit("admin_tool_policy", f"preset={preset} scope={scope} external_updated={external_updated}")
+        return JSONResponse({"ok": True, "preset": preset, "scope": scope, "external_updated": external_updated})
 
     tool_name = str(body.get("tool", "")).strip()
     policy = str(body.get("policy", "")).strip().lower()
-    if tool_name not in security.TOOL_META_BY_NAME:
+    if not tool_name:
+        return JSONResponse({"error": "tool name is required"}, status_code=400)
+
+    is_known = tool_name in security.TOOL_META_BY_NAME or tr.ToolRegistry.get(tool_name) is not None
+    if not is_known:
+        parsed_ext = mcp_bridge_mod.parse_external_tool_name(tool_name)
+        if parsed_ext is not None:
+            await mcp_bridge_mod.ensure_server_discovered(parsed_ext[0])
+            is_known = tr.ToolRegistry.get(tool_name) is not None
+
+    if not is_known and not (policy == "" and tool_name in overrides):
         return JSONResponse({"error": f"unknown tool: {tool_name}"}, status_code=400)
+
     if policy == "":
         overrides.pop(tool_name, None)
     elif policy in ("allow", "ask", "deny"):
@@ -918,7 +1037,7 @@ async def api_tools_policy_put(request: Request) -> JSONResponse:
     sec["tool_policy"] = overrides
     cfg.save(c)
     _audit("admin_tool_policy", f"tool={tool_name} policy={policy or 'default'}")
-    return JSONResponse({"ok": True, "tool": tool_name, "effective_policy": security.effective_policy(tool_name)})
+    return JSONResponse({"ok": True, "tool": tool_name, "effective_policy": security.effective_policy(tool_name, c)})
 
 
 async def api_approvals_get(request: Request) -> JSONResponse:
@@ -1617,6 +1736,7 @@ async def api_mcp_servers_delete(request: Request) -> JSONResponse:
     if len(new_servers) == len(servers):
         return JSONResponse({"error": "server not found"}, status_code=404)
     mcp_bridge_mod.save_servers(new_servers)
+    await mcp_bridge_mod.close_session(sid, timeout=3.0)
     _audit("admin_mcp_server_delete", f"id={sid}")
     return JSONResponse({"ok": True})
 
@@ -1630,8 +1750,10 @@ async def api_mcp_servers_toggle(request: Request) -> JSONResponse:
     target = next((s for s in servers if s.get("id") == sid), None)
     if not target:
         return JSONResponse({"error": "server not found"}, status_code=404)
-    target["enabled"] = not bool(target.get("enabled", True))
+    target["enabled"] = not bool(target.get("enabled", False))
     mcp_bridge_mod.save_servers(servers)
+    if not target["enabled"]:
+        await mcp_bridge_mod.close_session(sid, timeout=3.0)
     _audit("admin_mcp_server_toggle", f"id={sid} enabled={target['enabled']}")
     return JSONResponse({"ok": True, "server": target})
 
@@ -1644,7 +1766,7 @@ async def api_mcp_servers_test(request: Request) -> JSONResponse:
     target = next((s for s in mcp_bridge_mod.load_servers() if s.get("id") == sid), None)
     if not target:
         return JSONResponse({"error": "server not found"}, status_code=404)
-    result = await mcp_bridge_mod.test_server_connection(target, timeout=15.0)
+    result = await mcp_bridge_mod.test_server_connection(target, timeout=25.0)
     return JSONResponse(result, status_code=200 if result.get("ok") else 502)
 
 
@@ -2128,7 +2250,15 @@ def build_app():
         Route("/api/events", api_events, methods=["GET"]),
         Mount("/static", app=StaticFiles(directory=str(WEB_DIR)), name="static"),
     ]
-    return SecurityHeadersMiddleware(Starlette(routes=routes))
+
+    @asynccontextmanager
+    async def _admin_lifespan(_app: Starlette):
+        try:
+            yield
+        finally:
+            await mcp_bridge_mod.close_all_sessions()
+
+    return SecurityHeadersMiddleware(Starlette(routes=routes, lifespan=_admin_lifespan))
 
 
 if __name__ == "__main__":

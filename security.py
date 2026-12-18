@@ -62,6 +62,7 @@ HARD_PROTECTED_FILENAMES = {
 _CANONICAL_PROTECTED_RELATIVE = {
     "config.json",
     "config.example.json",
+    "mcp_servers.json",
     "tasks.json",
     "profiles.json",
     "prompts.json",
@@ -217,9 +218,17 @@ def effective_policy(tool_name: str, config_data: dict[str, Any] | None = None) 
         # Unknown/unregistered tool -> deny (fail-closed)
         return "deny"
 
+    # Disabled external server -> always deny even if stale override exists
+    if spec.source == "external_mcp" and not tr.ToolRegistry.is_external_server_enabled(spec.external_server_id or ""):
+        return "deny"
+
     # Explicit per-tool override takes precedence
     if tool_name in overrides and overrides[tool_name] in ("allow", "ask", "deny"):
         return str(overrides[tool_name])
+
+    # Phase 0: External MCP tools default to deny until explicitly reviewed (checked BEFORE READ_ONLY)
+    if spec.source == "external_mcp":
+        return "deny"
 
     default_pol = str(sec.get("default_policy", "deny")).lower()  # Phase 0: default deny
     if default_pol not in ("allow", "ask", "deny"):
@@ -228,11 +237,6 @@ def effective_policy(tool_name: str, config_data: dict[str, Any] | None = None) 
     # Read-only tools respect default policy but never escalate to ask/allow implicitly
     if spec.risk_tier == tr.RiskTier.READ_ONLY:
         return default_pol
-
-    # Phase 0: External MCP tools default to deny until explicitly reviewed
-    if spec.source == "external_mcp":
-        # External tools require explicit "allow" override to be accessible
-        return "deny"
 
     # Mutating/destructive tools: require_approval escalates allow->ask
     if sec.get("require_approval") and default_pol == "allow":
@@ -393,20 +397,295 @@ def _command_stays_in_projects(command: str, allowed_projects: list[str]) -> tup
     return True, ""
 
 
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+:")
+_PROTECTED_CMD_FILENAMES = HARD_PROTECTED_FILENAMES | {"config.json", "mcp_servers.json"}
+
+
+def _walk_nested_paths(
+    obj: Any,
+    nested_keys_lower: set[str],
+    prefix: str,
+    out: list[tuple[str, str]],
+    *,
+    depth: int = 0,
+) -> tuple[bool, str]:
+    if depth > 8 or not nested_keys_lower:
+        return True, ""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            k_str = str(k)
+            cur = f"{prefix}.{k_str}" if prefix else k_str
+            if k_str.lower() in nested_keys_lower:
+                if v is None:
+                    continue
+                if isinstance(v, str):
+                    s = v.strip()
+                    if s:
+                        out.append((cur, s))
+                elif isinstance(v, (list, tuple)):
+                    for idx, elem in enumerate(v):
+                        if not isinstance(elem, str) or not elem.strip():
+                            return False, f"ERROR: Invalid path entry in '{cur}[{idx}]'."
+                        out.append((f"{cur}[{idx}]", elem.strip()))
+                else:
+                    return False, f"ERROR: Invalid path type for '{cur}'."
+            else:
+                ok, err = _walk_nested_paths(v, nested_keys_lower, cur, out, depth=depth + 1)
+                if not ok:
+                    return False, err
+    elif isinstance(obj, (list, tuple)):
+        for idx, elem in enumerate(obj):
+            ok, err = _walk_nested_paths(elem, nested_keys_lower, f"{prefix}[{idx}]", out, depth=depth + 1)
+            if not ok:
+                return False, err
+    return True, ""
+
+
+def extract_external_tool_paths(
+    spec: tr.ToolSpec,
+    arguments: dict[str, Any],
+) -> tuple[bool, str, list[tuple[str, str]]]:
+    """Extract all filesystem path arguments from an external tool call using its discovered schema."""
+    args = arguments or {}
+
+    # Reject URL-fetch mode on external file tools (blocks SSRF / path-check bypass via isUrl=true)
+    for flag_key in spec.url_flag_args:
+        flag_val = args.get(flag_key)
+        if flag_val is True or (isinstance(flag_val, str) and flag_val.strip().lower() in ("true", "1", "yes")):
+            return False, f"ERROR: External tool '{spec.name}' URL mode ('{flag_key}=true') is blocked by security policy.", []
+
+    extracted: list[tuple[str, str]] = []
+    required_set = set(spec.required_args)
+
+    for fld in spec.path_args:
+        if fld not in args or args[fld] is None:
+            if fld in required_set:
+                return False, f"ERROR: Missing required path argument '{fld}' for external tool '{spec.name}'.", []
+            continue
+        val = args[fld]
+        if isinstance(val, str):
+            raw = val.strip()
+            if not raw:
+                return False, f"ERROR: Empty path argument '{fld}' is not allowed for external tool '{spec.name}'.", []
+            if _URL_SCHEME_RE.match(raw):
+                return False, f"ERROR: URL scheme in path argument '{fld}' is blocked for external tool '{spec.name}'.", []
+            extracted.append((fld, raw))
+        elif isinstance(val, (list, tuple)):
+            if not val:
+                if fld in required_set:
+                    return False, f"ERROR: Empty path list '{fld}' is not allowed for external tool '{spec.name}'.", []
+                continue
+            for idx, item in enumerate(val):
+                if not isinstance(item, str) or not item.strip():
+                    return False, f"ERROR: Invalid path entry in '{fld}[{idx}]' for external tool '{spec.name}'.", []
+                raw = item.strip()
+                if _URL_SCHEME_RE.match(raw):
+                    return False, f"ERROR: URL scheme in path argument '{fld}[{idx}]' is blocked for external tool '{spec.name}'.", []
+                extracted.append((f"{fld}[{idx}]", raw))
+        else:
+            return False, f"ERROR: Invalid path argument type for '{fld}' on external tool '{spec.name}'.", []
+
+    if spec.nested_path_keys:
+        nested_lower = {k.lower() for k in spec.nested_path_keys}
+        ok_n, err_n = _walk_nested_paths(args, nested_lower, "", extracted)
+        if not ok_n:
+            return False, err_n, []
+        for fld, raw in extracted:
+            if _URL_SCHEME_RE.match(raw):
+                return False, f"ERROR: URL scheme in path argument '{fld}' is blocked for external tool '{spec.name}'.", []
+
+    return True, "", extracted
+
+
+def extract_external_tool_commands(
+    spec: tr.ToolSpec,
+    arguments: dict[str, Any],
+) -> tuple[bool, str, list[tuple[str, str]]]:
+    """Extract all command/shell-input arguments from an external tool call using its discovered schema."""
+    args = arguments or {}
+    extracted: list[tuple[str, str]] = []
+    required_set = set(spec.required_args)
+
+    for fld in spec.command_args:
+        if fld not in args or args[fld] is None:
+            if fld in required_set:
+                return False, f"ERROR: Missing required command argument '{fld}' for external tool '{spec.name}'.", []
+            continue
+        val = args[fld]
+        if isinstance(val, str):
+            extracted.append((fld, val))
+        elif isinstance(val, (list, tuple)):
+            parts = []
+            for item in val:
+                if not isinstance(item, str):
+                    return False, f"ERROR: Invalid command argument item in '{fld}' for external tool '{spec.name}'.", []
+                parts.append(item)
+            extracted.append((fld, " ".join(parts)))
+        else:
+            return False, f"ERROR: Invalid command argument type for '{fld}' on external tool '{spec.name}'.", []
+
+    return True, "", extracted
+
+
+def _command_references_protected_file(command: str) -> str | None:
+    low = (command or "").lower()
+    for fname in _PROTECTED_CMD_FILENAMES:
+        if re.search(rf"(?<![a-z0-9_.-]){re.escape(fname.lower())}(?![a-z0-9_.-])", low):
+            return fname
+    return None
+
+
+def validate_external_tool_call(
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    config_data: dict[str, Any] | None = None,
+) -> tuple[bool, str]:
+    """Schema-driven security validation for external MCP tools (fail-closed).
+
+    Enforces:
+      - Registered & enabled external tool with verified inputSchema
+      - No undeclared argument keys (prevents parameter smuggling)
+      - check_path_access() on every schema-declared path argument (top-level, list, nested)
+      - check_command() + protected secret filename guard on every schema-declared command argument
+    """
+    spec = tr.ToolRegistry.get(tool_name)
+    if spec is None or spec.source != "external_mcp":
+        audit_log("external_blocked", f"tool={tool_name} reason=unrecognized_external_tool")
+        return False, f"ERROR: Unrecognized external tool '{tool_name}' is denied (fail-closed)."
+
+    if not tr.ToolRegistry.is_external_server_enabled(spec.external_server_id or ""):
+        audit_log("external_blocked", f"tool={tool_name} reason=server_disabled")
+        return False, f"ERROR: External MCP server '{spec.external_server_id}' is disabled."
+
+    if not spec.has_input_schema:
+        audit_log("external_blocked", f"tool={tool_name} reason=missing_schema")
+        return False, f"ERROR: External tool '{tool_name}' has no verified input schema and is denied (fail-closed)."
+
+    args = arguments or {}
+    if not isinstance(args, dict):
+        return False, f"ERROR: Arguments for external tool '{tool_name}' must be an object."
+
+    if spec.schema_properties:
+        allowed_keys = set(spec.schema_properties)
+        for k in args.keys():
+            if k not in allowed_keys:
+                audit_log("external_blocked", f"tool={tool_name} reason=undeclared_arg arg={k}")
+                return False, f"ERROR: Unexpected argument '{k}' not declared in schema for '{tool_name}' (fail-closed)."
+
+    c = config_data if config_data is not None else cfg.load()
+
+    ok_paths, err_paths, path_items = extract_external_tool_paths(spec, args)
+    if not ok_paths:
+        audit_log("external_blocked", f"tool={tool_name} reason=invalid_path_args detail={err_paths[:140]}")
+        return False, err_paths
+
+    for _fld, raw_path in path_items:
+        ok_p, reason_p = check_path_access(raw_path, tool_name=tool_name, config_data=c)
+        if not ok_p:
+            return False, reason_p
+
+    ok_cmds, err_cmds, cmd_items = extract_external_tool_commands(spec, args)
+    if not ok_cmds:
+        audit_log("external_blocked", f"tool={tool_name} reason=invalid_cmd_args detail={err_cmds[:140]}")
+        return False, err_cmds
+
+    for _fld, cmd_str in cmd_items:
+        ok_cmd, reason_cmd = check_command(cmd_str)
+        if not ok_cmd:
+            return False, reason_cmd
+        prot_hit = _command_references_protected_file(cmd_str)
+        if prot_hit:
+            audit_log("command_blocked", f"tool={tool_name} reason=protected_file({prot_hit}) cmd={cmd_str[:140]!r}")
+            return False, f"ERROR: Command blocked — references protected file '{prot_hit}'."
+
+    return True, ""
+
+
 def check_access_scope(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     """Enforce F-602 Access Scope (`full` | `project` | `app` | `combined`).
 
     Returns `(allowed, error_message, possibly_adjusted_arguments)`.
     """
+    args = dict(arguments or {})
+
+    # Fail-closed: unknown/unregistered tools are NEVER permitted by check_access_scope
+    spec = tr.ToolRegistry.get(tool_name)
+    if spec is None:
+        audit_log("scope_blocked", f"tool={tool_name} reason=unregistered_tool")
+        return False, f"ERROR: Unknown or unregistered tool '{tool_name}' is denied (fail-closed).", args
+
     scope = get_access_scope()
     mode = scope["mode"]
+
+    # External MCP tools: fail-closed schema & scope enforcement
+    if spec.source == "external_mcp":
+        if not tr.ToolRegistry.is_external_server_enabled(spec.external_server_id or ""):
+            audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=external_server_disabled")
+            return False, f"ERROR: External MCP server '{spec.external_server_id}' is disabled.", args
+        if not spec.has_input_schema:
+            audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=external_missing_schema")
+            return False, f"ERROR: External tool '{tool_name}' has no verified input schema and is denied (fail-closed).", args
+
+        ok_paths, err_paths, path_items = extract_external_tool_paths(spec, args)
+        if not ok_paths:
+            audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=external_path_invalid")
+            return False, err_paths, args
+
+        ok_cmds, err_cmds, cmd_items = extract_external_tool_commands(spec, args)
+        if not ok_cmds:
+            audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=external_cmd_invalid")
+            return False, err_cmds, args
+
+        if mode == "full":
+            return True, "", args
+
+        projects = scope["allowed_projects"]
+        apps = scope["allowed_apps"]
+        if mode in ("project", "combined") and not projects:
+            audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=no_allowed_projects")
+            return False, f"ERROR: Access scope is '{mode}' but no allowed_projects folders are configured in Dashboard.", args
+        if mode in ("app", "combined") and not apps:
+            audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=no_allowed_apps")
+            return False, f"ERROR: Access scope is '{mode}' but no allowed_apps are configured in Dashboard.", args
+
+        project_active = mode in ("project", "combined")
+        has_path_schema = bool(spec.path_args or spec.nested_path_keys)
+        has_cmd_schema = bool(spec.command_args)
+
+        # Unscoped external tools (no path or command parameters in schema) are denied in restricted modes
+        if not has_path_schema and not has_cmd_schema:
+            audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=external_unscoped_in_restricted_mode")
+            return False, f"ERROR: External tool '{tool_name}' cannot be scoped to allowed_projects and is blocked in '{mode}' mode (fail-closed).", args
+
+        if not project_active:
+            audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=external_blocked_in_app_mode")
+            return False, f"ERROR: External tool '{tool_name}' is blocked in '{mode}' scope mode. Switch to 'project' or 'combined'.", args
+
+        if has_path_schema:
+            if not path_items:
+                audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=external_missing_path_arg")
+                return False, f"ERROR: External file tool '{tool_name}' requires a valid path inside allowed_projects.", args
+            for fld, raw_path in path_items:
+                if not _path_in_projects(raw_path, projects):
+                    audit_log("scope_blocked", f"tool={tool_name} mode={mode} field={fld} path={raw_path}")
+                    return False, f"ERROR: Path '{raw_path}' for external tool '{tool_name}' is outside allowed_projects ({projects}).", args
+
+        if has_cmd_schema:
+            for fld, cmd_str in cmd_items:
+                ok_cmd, msg_cmd = _command_stays_in_projects(cmd_str, projects)
+                if not ok_cmd:
+                    audit_log("scope_blocked", f"tool={tool_name} mode={mode} field={fld} reason=cmd_path_escape")
+                    return False, msg_cmd, args
+
+        return True, "", args
+
     if mode == "full":
         return True, "", arguments
 
     projects = scope["allowed_projects"]
     apps = scope["allowed_apps"]
     restrict_gui = scope["restrict_global_gui"]
-    args = dict(arguments or {})
 
     # Fail-closed checks when scope is active but lists are empty
     if mode in ("project", "combined") and not projects:
@@ -905,7 +1184,15 @@ def check_path_access(raw_path: str, *, tool_name: str = "file", config_data: di
 
     # Determine if this is a destructive operation (for Layer 3 bidirectional checks)
     destructive_tools = {"delete_path", "move_path"}
-    is_destructive = tool_name in destructive_tools
+    spec = tr.ToolRegistry.get(tool_name)
+    is_destructive = (
+        tool_name in destructive_tools
+        or (
+            spec is not None
+            and spec.source == "external_mcp"
+            and (spec.risk_tier == tr.RiskTier.DESTRUCTIVE or spec.undo_kind in ("delete_path", "move_path"))
+        )
+    )
 
     # Layer 1: Canonical application runtime protection
     ok, msg = _check_canonical_runtime_protection(target, tool_name)
@@ -1146,6 +1433,19 @@ def build_impact_preview(tool_name: str, arguments: dict[str, Any]) -> str:
 
     if tool_name == "kill_process":
         return f"Terminating process PID={arguments.get('pid')} (force={arguments.get('force', True)})"
+
+    spec = tr.ToolRegistry.get(tool_name)
+    if spec is not None and spec.source == "external_mcp":
+        ok_p, _, path_items = extract_external_tool_paths(spec, arguments)
+        ok_c, _, cmd_items = extract_external_tool_commands(spec, arguments)
+        if ok_c and cmd_items:
+            preview_cmd = cmd_items[0][1][:160]
+            return f"External MCP '{tool_name}' command: {preview_cmd}"
+        if ok_p and path_items:
+            if spec.undo_kind == "move_path" and len(path_items) >= 2:
+                return f"External MCP '{tool_name}' moving '{path_items[0][1]}' -> '{path_items[1][1]}'"
+            shown = ", ".join(p for _, p in path_items[:3])
+            return f"External MCP '{tool_name}' targeting {shown}"
 
     return f"Calling tool '{tool_name}' with {len(arguments)} argument(s)"
 
@@ -1409,6 +1709,71 @@ def snapshot_for_undo(action: str, path_str: str, destination_str: str = "") -> 
         _write_json_atomic(UNDO_INDEX_FILE, index)
 
     return snap_id
+
+
+def snapshot_external_tool_for_undo(tool_name: str, arguments: dict[str, Any]) -> list[str]:
+    """Capture pre-mutation undo snapshot(s) for an external MCP tool using its schema metadata."""
+    spec = tr.ToolRegistry.get(tool_name)
+    if spec is None or spec.source != "external_mcp" or not spec.undo_kind:
+        return []
+
+    ok_p, _, path_items = extract_external_tool_paths(spec, arguments or {})
+    if not ok_p or not path_items:
+        return []
+
+    top_path_fields = set(spec.path_args)
+    top_items = [
+        (fld, raw)
+        for fld, raw in path_items
+        if fld in top_path_fields or fld.split("[", 1)[0] in top_path_fields
+    ]
+    if not top_items:
+        return []
+
+    snap_ids: list[str] = []
+    if spec.undo_kind == "move_path":
+        src_path = ""
+        dst_path = ""
+        for fld, raw in top_items:
+            low = fld.lower()
+            if not src_path and low in ("source", "src", "from", "from_path", "old_path"):
+                src_path = raw
+            elif not dst_path and low in ("destination", "dest", "dst", "to", "to_path", "new_path"):
+                dst_path = raw
+        if not src_path and len(top_items) >= 1:
+            src_path = top_items[0][1]
+        if not dst_path and len(top_items) >= 2:
+            dst_path = top_items[1][1]
+        if src_path:
+            sid = snapshot_for_undo("move_path", src_path, dst_path)
+            if sid:
+                snap_ids.append(sid)
+        return snap_ids
+
+    if spec.undo_kind == "delete_path":
+        for _, raw in top_items:
+            sid = snapshot_for_undo("delete_path", raw)
+            if sid:
+                snap_ids.append(sid)
+        return snap_ids
+
+    if spec.undo_kind == "write_file":
+        output_items = [
+            (fld, raw) for fld, raw in top_items if fld.lower() in ("outputpath", "output_path")
+        ]
+        targets = output_items if output_items else top_items
+        seen: set[str] = set()
+        for _, raw in targets:
+            norm = os.path.normcase(str(Path(raw).expanduser().resolve(strict=False)))
+            if norm in seen:
+                continue
+            seen.add(norm)
+            sid = snapshot_for_undo("write_file", raw)
+            if sid:
+                snap_ids.append(sid)
+        return snap_ids
+
+    return snap_ids
 
 
 def list_undo() -> list[dict[str, Any]]:

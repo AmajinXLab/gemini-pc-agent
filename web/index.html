@@ -503,7 +503,7 @@
       <!-- TAB 3: TOOLS & EXTERNAL MCP -->
       <section id="tab-tools" class="tab-panel" data-subtab-group="tools">
         <div class="subtabs" role="tablist">
-          <button type="button" class="subtab-btn active" data-subtab="builtin">Built-in Tools</button>
+          <button type="button" class="subtab-btn active" data-subtab="builtin">All Tools &amp; Policies</button>
           <button type="button" class="subtab-btn" data-subtab="mcpext">External MCP</button>
         </div>
 
@@ -513,10 +513,10 @@
               <div>
                 <div class="panel-title">Per-Tool Policy Control <span class="badge ok-bg">Hot-Reload</span></div>
                 <div class="muted" style="margin-top:4px">
-                  Policy <code>deny</code> hides the tool from Gemini's <code>list_tools</code>. Policy <code>ask</code> pauses in Approvals.
+                  Policy <code>deny</code> hides the tool from Gemini's <code>list_tools</code>. Policy <code>ask</code> pauses in Approvals. External MCP tools default to <code>deny</code> until explicitly allowed.
                 </div>
                 <div class="controls" style="margin-top:8px">
-                  <span class="muted" style="font-size:0.78rem">Default Policy:</span>
+                  <span class="muted" style="font-size:0.78rem">Default Policy (Built-in):</span>
                   <select id="toolsDefaultPolicySelect" style="width:auto; min-width:130px; padding:4px 8px; font-size:0.8rem">
                     <option value="allow">allow</option>
                     <option value="ask">ask</option>
@@ -536,7 +536,10 @@
           <div class="panel-box">
             <div class="row-between" style="margin-bottom:12px">
               <div id="toolsCatPills" class="cat-pills" style="margin-bottom:0"></div>
-              <input id="toolsSearch" type="text" placeholder="Filter tools..." style="width:230px">
+              <div class="controls">
+                <input id="toolsSearch" type="text" placeholder="Filter tools (e.g. dc__)..." style="width:230px">
+                <button id="refreshToolsBtn" type="button" class="btn-mini">Refresh</button>
+              </div>
             </div>
             <div class="table-wrap">
               <table class="card-table">
@@ -592,6 +595,32 @@
               </table>
             </div>
             <pre id="mcpTestPre" class="log-pre hidden" style="margin-top:10px; max-height:180px"></pre>
+          </div>
+
+          <div class="panel-box">
+            <div class="panel-head">
+              <div>
+                <div class="panel-title">External MCP Tool Policies <span class="badge ok-bg">Hot-Reload</span></div>
+                <div class="muted" style="margin-top:4px">
+                  External tools default to <code>deny</code> (fail-closed). Set individual tools to <code>allow</code> or <code>ask</code>.
+                </div>
+              </div>
+              <div class="controls">
+                <button type="button" class="btn-mini" data-preset="all_allow" data-preset-scope="external">All Allow</button>
+                <button type="button" class="btn-mini" data-preset="all_ask" data-preset-scope="external">All Ask</button>
+                <button type="button" class="btn-mini" data-preset="all_deny" data-preset-scope="external">All Deny</button>
+                <input id="extToolsSearch" type="text" placeholder="Filter external tools..." style="width:190px">
+                <button id="refreshExtToolsBtn" type="button" class="btn-mini">Refresh</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="card-table">
+                <thead>
+                  <tr><th>Tool Name</th><th>Server</th><th>Schema Guards</th><th>Calls (7d)</th><th style="width:205px">Effective Policy</th></tr>
+                </thead>
+                <tbody id="extToolsBody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
