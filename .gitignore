@@ -7,6 +7,9 @@ logs/heartbeat.json
 logs/runtime.json
 logs/watchdog-state.json
 logs/jobs.json
+logs/gemini-team.json
+logs/gemini-team.tmp
+gemini_team_config.json
 logs/clipboard-history.json
 logs/_test*.txt
 shots/*.png

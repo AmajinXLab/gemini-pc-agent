@@ -81,6 +81,7 @@ $AdminPort = 8768
 $Expose = "public"
 $ForceOverwrite = $false
 $AuthMode = "oauth"
+$ConfiguredPublicUrl = $null
 if (Test-Path $ConfigFile) {
     try {
         $cfgJson = Get-Content $ConfigFile -Raw | ConvertFrom-Json
@@ -98,6 +99,9 @@ if (Test-Path $ConfigFile) {
         }
         if ($null -ne $cfgJson.tunnel.force_overwrite) {
             $ForceOverwrite = [bool]$cfgJson.tunnel.force_overwrite
+        }
+        if ($cfgJson.tunnel.public_url) {
+            $ConfiguredPublicUrl = ([string]$cfgJson.tunnel.public_url).Trim() -replace '/mcp$', ''
         }
         if ($cfgJson.auth.mode -in @("oauth", "token")) {
             $AuthMode = [string]$cfgJson.auth.mode
@@ -135,6 +139,9 @@ $CloudflaredExe = "C:\Program Files (x86)\cloudflared\cloudflared.exe"
 
 function Get-PublicUrl {
     <# Returns the base HTTPS URL (no /mcp suffix) ONLY for verified agent-owned Tailscale mappings. #>
+    if ($ConfiguredPublicUrl -and $ConfiguredPublicUrl -match '^https://[^/]+$') {
+        return $ConfiguredPublicUrl
+    }
     if ($Mode -eq "tailscale" -and (Test-Path $TailscaleExe) -and $PythonExe) {
         try {
             $lines = & $PythonExe (Join-Path $Root "tailscale_manager.py") --public-url --https-port $HttpsPort --target-port $Port --expose $Expose --ts-bin $TailscaleExe 2>$null
@@ -147,8 +154,8 @@ function Get-PublicUrl {
             }
         } catch { }
     }
-    # Only fall back to public-url.txt for the cloudflare mode; in tailscale mode
-    # a stale file would point at an old, dead quick-tunnel URL.
+    # Only fall back to public-url.txt for quick-tunnel mode; in Tailscale mode
+    # a stale file could point at an old, dead URL.
     if ($Mode -eq "cloudflare" -and (Test-Path $UrlFile)) {
         $raw = (Get-Content $UrlFile -Raw).Trim()
         if ($raw) { return ($raw -replace '/mcp$', '') }
@@ -191,8 +198,20 @@ function Stop-ProcessesGracefully {
         }
 
     if ($IncludeTunnel) {
+        $ownedTunnelPid = $null
+        if (Test-Path $StateFile) {
+            try {
+                $oldState = Get-Content $StateFile -Raw | ConvertFrom-Json
+                if ($oldState.tunnel_pid) { $ownedTunnelPid = [int]$oldState.tunnel_pid }
+            } catch { }
+        }
         Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue |
-            ForEach-Object { if ($_.ProcessId) { [void]$tunnelPids.Add([int]$_.ProcessId) } }
+            ForEach-Object {
+                $quickTunnel = [string]$_.CommandLine -match "(?i)--url\s+http://(?:localhost|127\.0\.0\.1):$Port(?:\s|$)"
+                if ($_.ProcessId -and ($_.ProcessId -eq $ownedTunnelPid -or $quickTunnel)) {
+                    [void]$tunnelPids.Add([int]$_.ProcessId)
+                }
+            }
     }
 
     # Stop watchdog first so it cannot respawn server.py while it is draining gracefully.
@@ -269,6 +288,17 @@ if ($Status) {
     $beat = $null
     if (Test-Path $Heartbeat) {
         try { $beat = Get-Content $Heartbeat -Raw | ConvertFrom-Json } catch { }
+    }
+
+    # The actual run mode can be overridden at launch time, so status must use
+    # the live watchdog/state mode when resolving the public URL.
+    if ($beat -and $beat.mode -in @("tailscale", "cloudflare", "none")) {
+        $Mode = [string]$beat.mode
+    } elseif (Test-Path $StateFile) {
+        try {
+            $statusState = Get-Content $StateFile -Raw | ConvertFrom-Json
+            if ($statusState.mode -in @("tailscale", "cloudflare", "none")) { $Mode = [string]$statusState.mode }
+        } catch { }
     }
 
     # A heartbeat file is NOT proof of life: it survives a crash. Only trust
@@ -431,6 +461,10 @@ elseif ($Mode -eq "cloudflare") {
     # Quick tunnel: the watchdog keeps it alive; the URL is read from its log.
     $publicUrl = $null
 }
+elseif ($Mode -eq "none") {
+    # A named Cloudflare Tunnel can be managed separately (for example by a logon task).
+    $publicUrl = Get-PublicUrl
+}
 
 # --- preflight: the venv pins a known-good `mcp` version -------------------
 # A system-wide pip upgrade once broke this agent (mcp 2.x renamed FastMCP).
@@ -459,6 +493,14 @@ if (Test-Path $VenvPython) {
 
 # Stop previous instance ONLY after preflight & Tailscale checks succeed.
 Stop-ProcessesGracefully -IncludeTunnel:($Mode -ne "tailscale")
+
+# Quick Tunnels get a new hostname on each run. Clear old log output after
+# stopping the previous tunnel so startup cannot reuse a stale trycloudflare URL.
+if ($Mode -eq "cloudflare") {
+    foreach ($tunnelLogPath in @((Join-Path $Logs "tunnel.log"), (Join-Path $Logs "tunnel.err.log"))) {
+        try { [System.IO.File]::WriteAllText($tunnelLogPath, "", (New-Object System.Text.UTF8Encoding $false)) } catch { }
+    }
+}
 
 # --- watchdog ----------------------------------------------------------------
 # Spawned via WMI so it is NOT tied to this script's job object and survives

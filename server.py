@@ -471,7 +471,7 @@ def kill_process(pid: int, force: bool = True) -> str:
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True),
     structured_output=False,
 )
-def open_application(target: str, arguments: str = "") -> str:
+async def open_application(target: str, arguments: str = "") -> str:
     """Launch an application, file, folder or URL.
 
     Args:
@@ -480,21 +480,29 @@ def open_application(target: str, arguments: str = "") -> str:
     """
     _log("open_application", f"target={target!r} args={arguments!r}")
     try:
-        if arguments:
-            argv = [shutil.which(target) or target, *shlex.split(arguments, posix=not pos.IS_WINDOWS)]
-            kw = pos.subprocess_popen_kwargs(detached=True, no_window=False)
-            if not pos.IS_WINDOWS:
-                kw["env"] = pos.gui_env()
-                kw["stdout"] = subprocess.DEVNULL
-                kw["stderr"] = subprocess.DEVNULL
-            else:
-                kw["creationflags"] = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
-            proc = subprocess.Popen(argv, shell=False, **kw)
-            time.sleep(1.0)
-            return f"launched pid={proc.pid}: {target} {arguments}".strip()
-        ok, msg = pos.open_application(target)
-        time.sleep(1.0)
-        return msg if ok else f"ERROR: {msg}"
+        with anyio.fail_after(8):
+            if arguments:
+                def _launch_with_arguments() -> str:
+                    argv = [shutil.which(target) or target, *shlex.split(arguments, posix=not pos.IS_WINDOWS)]
+                    kw = pos.subprocess_popen_kwargs(detached=True, no_window=False)
+                    if not pos.IS_LINUX:
+                        kw["env"] = pos.gui_env()
+                        kw["stdout"] = subprocess.DEVNULL
+                        kw["stderr"] = subprocess.DEVNULL
+                    else:
+                        kw["stdout"] = subprocess.DEVNULL
+                        kw["stderr"] = subprocess.DEVNULL
+                    if pos.IS_WINDOWS:
+                        kw["creationflags"] = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+                    proc = subprocess.Popen(argv, shell=False, **kw)
+                    return f"launched pid={proc.pid}: {target} {arguments}".strip()
+
+                return await anyio.to_thread.run_sync(_launch_with_arguments, abandon_on_cancel=True)
+
+            ok, msg = await anyio.to_thread.run_sync(pos.open_application, target, abandon_on_cancel=True)
+            return msg if ok else f"ERROR: {msg}"
+    except TimeoutError:
+        return "ERROR: application launch exceeded 8 seconds; the Windows shell may still finish opening it."
     except Exception as exc:
         return f"ERROR: {exc}"
 

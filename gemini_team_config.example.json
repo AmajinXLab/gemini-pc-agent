@@ -1,0 +1,9 @@
+{
+  "_catatan": "Salin berkas ini menjadi gemini_team_config.json (diabaikan git), isi nilainya, lalu muat ulang layanan admin. orca_worktree: tampil di 'orca worktree current --json' sebagai id:<repo-id>::<folder>. profile: id profil browser Orca ('orca tab profile list --json'); 'default' untuk profil bawaan. account: email yang harus sedang login di profil itu; dicek sebelum setiap prompt dikirim.",
+  "orca_worktree": "id:<repo-id>::<folder proyek>",
+  "accounts": [
+    { "role": "Arsitek", "profile": "default", "profile_label": "Default", "account": "arsitek@example.com" },
+    { "role": "Eksekutor", "profile": "<id profil Orca untuk Eksekutor>", "profile_label": "Gemini 2", "account": "eksekutor@example.com" },
+    { "role": "Penguji", "profile": "<id profil Orca untuk Penguji>", "profile_label": "Gemini 3", "account": "penguji@example.com" }
+  ]
+}
