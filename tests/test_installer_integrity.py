@@ -48,6 +48,8 @@ def _build_archives(tag: str) -> tuple[bytes, bytes]:
         "setup.ps1": b"Write-Output 'FAKE_SETUP_PS1'\n",
         "setup.sh": b"#!/usr/bin/env bash\necho FAKE_SETUP_SH\n",
         "config.example.json": b'{"version": 2}\n',
+        "config.json": b'{"source": "release"}\n',
+        "pkg/app.py": tag.encode("utf-8"),
         "README.md": b"# Fake\n",
     }
 
@@ -232,6 +234,26 @@ def main() -> int:
                 r2.returncode == 0 and (d_exp / "VERSION").read_text(encoding="utf-8").strip() == "1.5.1",
                 f"rc={r2.returncode}",
             )
+
+            if sys.platform == "win32":
+                app = d_exp / "pkg" / "app.py"
+                _check("I2a: initial package version", app.read_bytes() == b"v1.5.1")
+                config = d_exp / "config.json"
+                seeded = b'{"source": "user"}\n'
+                config.write_bytes(seeded)
+                upgrade = runner(srv, d_exp, tag="v1.5.2")
+                _check(
+                    "I2b: PowerShell upgrades existing directories in place",
+                    upgrade.returncode == 0
+                    and (d_exp / "VERSION").read_text(encoding="utf-8").strip() == "1.5.2"
+                    and app.read_bytes() == b"v1.5.2"
+                    and not (d_exp / "pkg" / "pkg").exists(),
+                )
+                _check(
+                    "I2c: upgrade preserves user config and backup",
+                    config.read_bytes() == seeded
+                    and any(p.read_bytes() == seeded for p in d_exp.glob(".upgrade_backup_*/config.json")),
+                )
 
             # 3. Unknown / malformed / draft tag rejected
             r_unk = runner(srv, tmp / "unk", tag="v9.9.9")
