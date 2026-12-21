@@ -172,7 +172,7 @@ def run_tests() -> int:
 
                 sample = tdp / "sample.txt"
                 sample_body = "START_OF_FILE\n\n\n\n" + ("M" * 4000) + "\nEND_OF_FILE"
-                sample.write_text(sample_body, encoding="utf-8")
+                sample.write_bytes(sample_body.encode("utf-8"))
 
                 r_norm = mcp_srv.read_file(str(sample))
                 _check(

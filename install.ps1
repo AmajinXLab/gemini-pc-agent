@@ -170,7 +170,7 @@ try {
                 if ($UserDataFiles -contains $_.Name -and (Test-Path (Join-Path $TargetDir $_.Name))) {
                     return
                 }
-                Copy-Item -Path $_.FullName -Destination (Join-Path $TargetDir $_.Name) -Recurse -Force
+                Copy-Item -Path $_.FullName -Destination $TargetDir -Recurse -Force
             }
         } catch {
             Write-Warning "Upgrade failed; restoring user files from backup..."
