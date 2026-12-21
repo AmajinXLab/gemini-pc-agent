@@ -1,9 +1,9 @@
 # Current State — Gemini PC Agent
 
 - **Last Updated:** 2026-12-21
-- **Active Workspace & Branch:** `~/src/gemini-pc-agent` (CachyOS Linux) / `~/Project-Program/Gemini-PC-Agent` (Linux PC server) / `D:\jalal\Project Program\Gemini-PC-Agent` (Windows) on `main` (`VERSION`: `1.8.1`, tag `v1.8.1`, commit `9fcd844`)
+- **Active Workspace & Branch:** `~/src/gemini-pc-agent` (CachyOS Linux) / `~/Project-Program/Gemini-PC-Agent` (Linux PC server) / `D:\jalal\Project Program\Gemini-PC-Agent` (Windows) on `main` (`VERSION`: `1.8.2`, tag `v1.8.2`)
 - **Linux Production Node:** `LinuxPCAgent` (`~/Project-Program/Gemini-PC-Agent`) — active on `127.0.0.1:8767` (MCP) & `127.0.0.1:8768` (Admin), exposed via Tailscale Funnel on HTTPS port `8443` (port `443` kept clear), with `systemd --user` login autostart enabled (`linger: yes`)
-- **Completed Milestones:** `M0`–`M6`, `M-INV` (`v1.5.0`), Batch `B-001` (`v1.5.1`), Batch `B-002` (`v1.5.2`), `M7` (`v1.6.0`), Batch `B-003` (`v1.6.1`), `v1.7.0`, Batch `B-004`, `v1.8.0` (`B-005a`, `B-005b`, `B-006`), **`v1.8.1` (`B-007`: Issues `#13`, `#14`, `#15` & PR `#16`)**
+- **Completed Milestones:** `M0`–`M6`, `M-INV` (`v1.5.0`), Batch `B-001` (`v1.5.1`), Batch `B-002` (`v1.5.2`), `M7` (`v1.6.0`), Batch `B-003` (`v1.6.1`), `v1.7.0`, Batch `B-004`, `v1.8.0` (`B-005a`, `B-005b`, `B-006`), `v1.8.1` (`B-007`), **`v1.8.2` (Linux `systemd` `WorkingDirectory=` & watchdog PID ownership)**
 - **Next Active Phase:** Follow-up on open PRs `#10` & `#11` (`CHANGES_REQUESTED`), `v1.9.0` planning (External MCP Hardening), and optional idle restart of the Linux live node to pick up `v1.8.1`
 - **Revision Queue Summary:** `0 Queued`, `0 Planned`, `21 Done` (`REV-001`–`REV-021`, see [docs/REVISIONS.md](REVISIONS.md); all shipped through `v1.8.1`)
 - **Latest Verification Status (`2026-12-21`):**

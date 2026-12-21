@@ -205,3 +205,10 @@
   - **Windows CI Follow-Up (`9fcd844`):** Fixed `tests/test_platform_os.py` stdout encoding (`ascii(...)`) and English Windows OEM codepage assertion; force-updated tag `v1.8.1` prior to release publication.
   - **Verification & Release:** `14` local test suites on CachyOS Linux `.venv` (Python `3.14.10`) `PASS`, `release_gate.py --tag v1.8.1` `PASS`, `Cross-Platform CI` (`#50823907507`) `PASS` across Ubuntu `3.11`–`3.14` & Windows `3.11`–`3.13` + `Browser SSRF`, `Release Assets` (`#50823913504`) `PASS` publishing `v1.8.1 - Gemini Agent` with 6 verified assets.
   - **GitHub Triage:** Closed Issues `#13`, `#14`, `#15` (`0` open issues remaining) and posted follow-up review comments on PR `#10` and PR `#11` (left open with `CHANGES_REQUESTED` outside `v1.8.1`).
+
+## 2026-12-21 — Release v1.8.2 (Linux systemd WorkingDirectory & Watchdog PID Ownership)
+- **Focus:** Pull `v1.8.1` onto Linux PC server, fix the `systemd --user` `bad-setting` unit error and stale `watchdog_pid` diagnostic warning, verify jointly with **Codex CLI** + live `systemd`, and release **`v1.8.2`**.
+- **Completed & Verified (`6cb67b8`):**
+  - `platform_os.py`, `tests/test_linux_parity.py`: Split `_systemd_path()` (unquoted literal path, CR/LF stripped, `%` → `%%`) from `_systemd_quote()` (quoted `ExecStart*` args). Empirically verified against live `systemctl --user start` across spaces, `%`, `\`, and `"` (disproving Codex CLI's `F-1` backslash-escaping suggestion).
+  - `watchdog.py`, `doctor.py`, `tests/test_doctor.py`: Added cross-platform `_atomic_write_json()`, recorded `watchdog_pid=os.getpid()` directly from `watchdog.py` on startup and every heartbeat, preferred live `heartbeat.json` `watchdog_pid` in `doctor.py`, and added `D11` regression tests.
+  - **Verification:** `30/30` test suites **PASS** (`FAIL=0`), `release_gate.py --tag v1.8.2` **PASS**, `tests/test_release_gate.py` **PASS**, live service restarted (`service_pids` **PASS**: `watchdog=25315, server=25317, admin=25327`, `doctor.py` `PASS=18, WARN=1, FAIL=0`).
