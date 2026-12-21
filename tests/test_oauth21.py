@@ -201,14 +201,31 @@ def run_tests() -> int:
                 f"issuer={asm.get('issuer')}",
             )
 
-            # 2. Unauthenticated /mcp returns 401 with RFC 9728 WWW-Authenticate
+            # 2. Unauthenticated /mcp HEAD probe succeeds cleanly (no body, no MCP dispatch)
+            #    while POST/GET/DELETE remain strictly 401 with RFC 9728 WWW-Authenticate.
+            r_head_unauth = client.head("/mcp")
+            head_www_auth = r_head_unauth.headers.get("www-authenticate", "")
+            head_allow = r_head_unauth.headers.get("allow", "")
+            check(
+                "unauth HEAD /mcp returns 200 empty probe + Allow + resource_metadata",
+                r_head_unauth.status_code == 200
+                and r_head_unauth.content == b""
+                and "POST" in head_allow
+                and f'resource_metadata="{PUBLIC_BASE}/.well-known/oauth-protected-resource/mcp"' in head_www_auth,
+                f"status={r_head_unauth.status_code} allow={head_allow!r}",
+            )
+
             r_unauth = client.post("/mcp", json=_mcp_init_payload())
+            r_get_unauth = client.get("/mcp")
+            r_del_unauth = client.delete("/mcp")
             www_auth = r_unauth.headers.get("www-authenticate", "")
             check(
-                "unauth /mcp returns 401 + resource_metadata",
+                "unauth POST/GET/DELETE /mcp return 401 + resource_metadata",
                 r_unauth.status_code == 401
+                and r_get_unauth.status_code == 401
+                and r_del_unauth.status_code == 401
                 and f'resource_metadata="{PUBLIC_BASE}/.well-known/oauth-protected-resource/mcp"' in www_auth,
-                f"status={r_unauth.status_code}",
+                f"statuses={[r_unauth.status_code, r_get_unauth.status_code, r_del_unauth.status_code]}",
             )
 
             # 3. Static tokens are strictly rejected in OAuth mode

@@ -384,6 +384,43 @@ def run_doctor_tests() -> int:
             f"rc={proc_bundle.returncode}",
         )
 
+    # D10 / D10b: Windows icacls GBK decoding & fail-closed empty output WARN (Issue #15)
+    print("\n=== D10: Windows ACL GBK Decoding & Empty Output Guard ===")
+    orig_is_win = doctor.pos.IS_WINDOWS
+    orig_subproc_run = doctor.subprocess.run
+    try:
+        from types import SimpleNamespace
+
+        doctor.pos.IS_WINDOWS = True
+        dummy_secret = tdp / "secret-token.txt" if "tdp" in locals() else Path(__file__)
+
+        # D10a: GBK output with BUILTIN\Users returns WARN without UnicodeDecodeError
+        gbk_suffix = "已成功处理 1 个文件".encode("gbk")
+        doctor.subprocess.run = lambda *a, **kw: SimpleNamespace(
+            returncode=0,
+            stdout=b"secret-token.txt BUILTIN\\Users:(I)(RX)\r\n" + gbk_suffix,
+            stderr=b"",
+        )
+        st_warn, msg_warn = doctor._default_perm_checker(dummy_secret)
+        check("D10a: GBK icacls output with BUILTIN\\Users returns WARN", st_warn == "WARN", f"{st_warn}: {msg_warn}")
+
+        # D10a (restricted): GBK output without broad ACE returns PASS
+        doctor.subprocess.run = lambda *a, **kw: SimpleNamespace(
+            returncode=0,
+            stdout=b"secret-token.txt PC\\Alice:(F)\r\n" + gbk_suffix,
+            stderr=b"",
+        )
+        st_pass, msg_pass = doctor._default_perm_checker(dummy_secret)
+        check("D10a: restricted GBK icacls output returns PASS", st_pass == "PASS", f"{st_pass}: {msg_pass}")
+
+        # D10b: empty stdout/stderr with exit code 0 returns WARN (fail-closed)
+        doctor.subprocess.run = lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        st_empty, msg_empty = doctor._default_perm_checker(dummy_secret)
+        check("D10b: empty icacls output with rc=0 returns WARN", st_empty == "WARN", f"{st_empty}: {msg_empty}")
+    finally:
+        doctor.pos.IS_WINDOWS = orig_is_win
+        doctor.subprocess.run = orig_subproc_run
+
     check("Zero production runtime delta", prod_before == _snapshot_prod())
     print(f"\n=== M5 Doctor Diagnostic Checks Finished: FAILS={FAILS} ===")
     return FAILS

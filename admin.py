@@ -633,6 +633,27 @@ async def api_config_get(request: Request) -> JSONResponse:
     return JSONResponse(cfg.get_redacted())
 
 
+_REPLACE_MAP_KEYS = frozenset({"tool_policy", "template_placeholders"})
+
+
+def _merge_config_patch(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    """Deep-merge a partial PUT /api/config payload onto existing config.
+
+    Map-like user dictionaries (`tool_policy`, `template_placeholders`) are
+    replaced wholesale when explicitly present in `patch`, while omitted keys
+    elsewhere preserve their existing values from `base`.
+    """
+    result = copy.deepcopy(base)
+    for key, val in patch.items():
+        if key in _REPLACE_MAP_KEYS:
+            result[key] = copy.deepcopy(val)
+        elif isinstance(val, dict) and isinstance(result.get(key), dict):
+            result[key] = _merge_config_patch(result[key], val)
+        else:
+            result[key] = copy.deepcopy(val)
+    return result
+
+
 async def api_config_put(request: Request) -> JSONResponse:
     err = _require_auth(request, mutating=True)
     if err:
@@ -645,8 +666,9 @@ async def api_config_put(request: Request) -> JSONResponse:
         return JSONResponse({"error": "invalid_json"}, status_code=400)
 
     old_cfg = cfg.load(force=True)
+    merged_payload = _merge_config_patch(old_cfg, body)
     try:
-        saved = cfg.save(body)
+        saved = cfg.save(merged_payload)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 

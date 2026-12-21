@@ -485,7 +485,12 @@ if ($Mode -eq "cloudflare") {
 function Start-Detached {
     param([string]$CommandLine, [string]$WorkingDirectory)
     $cmd = "cmd.exe /c `"pushd `"$WorkingDirectory`" && $CommandLine`""
-    $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }
+    $args = @{ CommandLine = $cmd }
+    try {
+        $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+        if ($startup) { $args.ProcessStartupInformation = $startup }
+    } catch { }
+    $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments $args
     if ($result.ReturnValue -ne 0) { throw "WMI process creation failed (code $($result.ReturnValue))" }
     return $result.ProcessId
 }

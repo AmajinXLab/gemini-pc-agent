@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [1.8.1] — 2026-12-21
+
+### Config Integrity, OAuth HEAD Probe & Firefox Troubleshooting (`#13`)
+- `admin.py`, `web/app.js`, `tests/test_tailscale_isolation.py`: fixed a critical partial `PUT /api/config` data-loss bug where saving `{ security: { default_policy: ... } }` overwrote omitted settings (including `tunnel.expose`, `auth.public_base_url`, `security.active_profile`, `security.access_scope`, and `security.tool_policy`) with `DEFAULT_CONFIG` and synced watchdog back to private mode. Added `_merge_config_patch()` (replacing map keys `tool_policy` / `template_placeholders` wholesale when explicitly supplied while preserving omitted fields). Fixed `syncToolsDefaultPolicy()` reading `data.config` instead of top-level `GET /api/config` response (which wiped `state.config` and reverted the dropdown to `deny`).
+- `oauth_server.py`, `tests/test_oauth21.py`: handled unauthenticated `HEAD /mcp` probes with a narrow empty `200 OK` response (`Allow: POST, HEAD`, `Cache-Control: no-store`, RFC 9728 `WWW-Authenticate`) without entering MCP dispatch, while keeping `POST`/`GET`/`DELETE /mcp` strictly returning `401 Unauthorized`.
+- `README.md`: added troubleshooting guidance for Firefox Enhanced Tracking Protection blocking cross-origin Gemini OAuth redirect chains.
+
+### Windows Subprocess Decoding, ACL Diagnostics & Detached Startup (`#15`)
+- `platform_os.py`, `doctor.py`, `tools/productivity.py`, `tailscale_manager.py`, `tests/test_platform_os.py`, `tests/test_doctor.py`: added `decode_process_bytes()` (`utf-8-sig` → `oem` → `mbcs` → `gbk` → `cp936` → `utf-8` replace) to prevent `UnicodeDecodeError` on non-UTF-8 Windows locales (`icacls`, `taskkill`, `powershell.exe`), and added explicit `encoding="utf-8", errors="replace"` in `tailscale_manager._run_cli()`.
+- `doctor.py`, `tests/test_doctor.py`: returned `WARN` instead of `PASS` when `icacls` exits `0` with empty stdout/stderr.
+- `start.ps1`: passed `Win32_ProcessStartup` with `ShowWindow = [uint16]0` in `Start-Detached` (with safe fallback) to suppress console window flashes when launching the watchdog.
+
+### Windows Upgrade Nesting & CRLF Test Fix (`#14`, `#16`)
+- `install.ps1`, `tests/test_compact_output.py`, `tests/test_installer_integrity.py` (via PR `#16` by `@kiqicc`): copied release entries directly into `$TargetDir` instead of nesting existing subdirectories (`web/web/`), wrote compact-output test fixtures as UTF-8 bytes to prevent CRLF failures on Windows, and added a Windows upgrade regression test (`v1.5.1` → `v1.5.2`).
+
 ## [1.8.0] — 2026-12-18
 
 ### Configurable Output Truncation & Compact Output Mode (`Batch B-006` / `REV-006`)

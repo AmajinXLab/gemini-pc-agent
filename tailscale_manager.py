@@ -286,6 +286,8 @@ def _run_cli(cmd: list[str], *, runner: Callable[..., Any] | None = None, timeou
         cmd,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
         **pos.subprocess_popen_kwargs(detached=False, no_window=True),
     )

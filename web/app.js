@@ -702,8 +702,12 @@
       const r = await api("/api/config");
       if (!r.ok) return;
       const data = await r.json();
-      const cfg = data.config || {};
-      state.config = cfg;
+      const cfg = (data && typeof data === "object" && data.config && typeof data.config === "object")
+        ? data.config
+        : (data && typeof data === "object" ? data : {});
+      if (cfg && cfg.security) {
+        state.config = cfg;
+      }
       const pol = (cfg.security && cfg.security.default_policy) || "deny";
       sel.value = pol;
     } catch {}
@@ -1736,6 +1740,10 @@
         body: JSON.stringify({ security: { default_policy: val } }),
       });
       if (r.ok) {
+        try {
+          const d = await r.json();
+          if (d && d.config) state.config = d.config;
+        } catch {}
         showToast(`Default policy set to '${val}' (hot-reload).`);
         await loadTools();
       } else {

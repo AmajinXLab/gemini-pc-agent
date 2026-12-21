@@ -139,6 +139,22 @@ def venv_python(base_dir: Path, *, windowed: bool = False) -> Path:
     return Path(sys.executable)
 
 
+def decode_process_bytes(raw: bytes | str | None) -> str:
+    """Decode subprocess output across UTF-8 and Windows OEM/ANSI codepages without crashing."""
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    if not raw:
+        return ""
+    for enc in ("utf-8-sig", "oem", "mbcs", "gbk", "cp936"):
+        try:
+            return raw.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 def subprocess_popen_kwargs(*, detached: bool = False, no_window: bool = True) -> dict[str, Any]:
     """Return safe subprocess.Popen kwargs for the current platform."""
     if IS_WINDOWS:
@@ -537,7 +553,6 @@ def restrict_file_permissions(path: Path) -> bool:
         proc = subprocess.run(
             ["icacls", str(target), "/inheritance:r", "/grant:r", f"{user}:(F)"],
             capture_output=True,
-            text=True,
             timeout=10,
             creationflags=CREATE_NO_WINDOW,
         )
@@ -751,11 +766,12 @@ def terminate_pid(pid: int, *, force: bool = False) -> tuple[bool, str]:
         proc = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
             timeout=10,
             creationflags=CREATE_NO_WINDOW,
         )
-        msg = (proc.stdout or proc.stderr or "").strip()
+        out_txt = decode_process_bytes(proc.stdout).strip()
+        err_txt = decode_process_bytes(proc.stderr).strip()
+        msg = out_txt or err_txt
         return proc.returncode == 0, msg or f"exit={proc.returncode}"
 
     sig = signal.SIGKILL if force else signal.SIGTERM
@@ -1411,13 +1427,14 @@ def set_autostart(base_dir: Path, enabled: bool) -> dict[str, Any]:
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, flag],
             cwd=str(base),
             capture_output=True,
-            text=True,
             timeout=20,
             creationflags=CREATE_NO_WINDOW,
         )
         st = autostart_status(base)
         ok = proc.returncode == 0 and st["enabled"] == enabled
-        err = "" if ok else (proc.stderr or proc.stdout or "Failed to update Windows autostart").strip()
+        err_txt = decode_process_bytes(proc.stderr).strip()
+        out_txt = decode_process_bytes(proc.stdout).strip()
+        err = "" if ok else (err_txt or out_txt or "Failed to update Windows autostart")
         return {"ok": ok, "error": err, **st}
 
     if _linux_has_systemd_user():

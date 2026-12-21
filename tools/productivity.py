@@ -85,13 +85,14 @@ def send_windows_toast(title: str, message: str) -> tuple[bool, str]:
     proc = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
         capture_output=True,
-        text=True,
         timeout=15,
         creationflags=CREATE_NO_WINDOW,
     )
     if proc.returncode == 0:
         return True, "Windows toast sent"
-    return False, (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
+    err_txt = pos.decode_process_bytes(proc.stderr).strip()
+    out_txt = pos.decode_process_bytes(proc.stdout).strip()
+    return False, (err_txt or out_txt or f"exit={proc.returncode}")
 
 
 def send_linux_notification(title: str, message: str) -> tuple[bool, str]:

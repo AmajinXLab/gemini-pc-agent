@@ -310,6 +310,50 @@ def main() -> int:
                     f"status={resp.status_code}, restart_required={body.get('restart_required')}, rt_expose={rt_after_put.get('expose')}",
                 )
 
+                # Issue #13(a) regression: partial PUT /api/config must preserve omitted fields
+                # and allow explicit wholesale replacement of map keys like tool_policy.
+                seeded_cfg = copy.deepcopy(orig_load(tmp_cfg_path, force=True))
+                seeded_cfg["tunnel"]["expose"] = "public"
+                seeded_cfg["auth"]["public_base_url"] = "https://pc.tailnet.ts.net"
+                seeded_cfg["security"]["active_profile"] = "full_control"
+                seeded_cfg["security"]["default_policy"] = "deny"
+                seeded_cfg["security"]["access_scope"] = {
+                    "mode": "full",
+                    "allowed_projects": ["/tmp/demo"],
+                    "allowed_apps": ["code"],
+                    "restrict_global_gui": False,
+                }
+                seeded_cfg["security"]["tool_policy"] = {"run_command": "allow"}
+                orig_save(seeded_cfg, tmp_cfg_path)
+
+                r_partial = client.put("/api/config", json={"security": {"default_policy": "allow"}})
+                r_get_cfg = client.get("/api/config")
+                after_partial = orig_load(tmp_cfg_path, force=True)
+                get_json = r_get_cfg.json()
+                check(
+                    "ISSUE #13(a): partial PUT /api/config preserves tunnel/auth/profile/scope/tool_policy",
+                    r_partial.status_code == 200
+                    and after_partial["security"]["default_policy"] == "allow"
+                    and after_partial["tunnel"]["expose"] == "public"
+                    and after_partial["auth"]["public_base_url"] == "https://pc.tailnet.ts.net"
+                    and after_partial["security"]["active_profile"] == "full_control"
+                    and after_partial["security"]["access_scope"]["mode"] == "full"
+                    and after_partial["security"]["tool_policy"] == {"run_command": "allow"}
+                    and r_get_cfg.status_code == 200
+                    and get_json.get("security", {}).get("default_policy") == "allow",
+                    f"expose={after_partial['tunnel']['expose']} pub={after_partial['auth']['public_base_url']}",
+                )
+
+                r_clear_map = client.put("/api/config", json={"security": {"tool_policy": {}}})
+                after_clear = orig_load(tmp_cfg_path, force=True)
+                check(
+                    "ISSUE #13(a): explicit tool_policy={} clears map without dropping tunnel.expose",
+                    r_clear_map.status_code == 200
+                    and after_clear["security"]["tool_policy"] == {}
+                    and after_clear["tunnel"]["expose"] == "public",
+                    f"tool_policy={after_clear['security']['tool_policy']} expose={after_clear['tunnel']['expose']}",
+                )
+
             # Verify Cloudflare Quick Tunnel command, stale log truncation, URL sync, and mode-aware state
             cf_logs = tmp_root / "logs"
             cf_logs.mkdir(parents=True, exist_ok=True)

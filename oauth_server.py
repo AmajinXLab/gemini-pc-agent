@@ -1424,6 +1424,21 @@ class OAuthBearerMiddleware:
         headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in scope.get("headers", [])}
         base = resolve_public_base_url(headers=headers)
         meta_url = f"{base}/.well-known/oauth-protected-resource/mcp"
+        www_auth = f'Bearer realm="GeminiPCAgent", resource_metadata="{meta_url}", scope="{DEFAULT_SCOPE}"'
+
+        method = str(scope.get("method", "")).upper()
+        if method == "HEAD" and path == "/mcp":
+            response = Response(
+                content=b"",
+                status_code=200,
+                headers={
+                    "Allow": "POST, HEAD",
+                    "Cache-Control": "no-store",
+                    "WWW-Authenticate": www_auth,
+                },
+            )
+            await response(scope, receive, send)
+            return
 
         auth = headers.get("authorization", "").strip()
         token = ""
@@ -1437,7 +1452,6 @@ class OAuthBearerMiddleware:
                 await self.app(scope, receive, send)
                 return
 
-        www_auth = f'Bearer realm="GeminiPCAgent", resource_metadata="{meta_url}", scope="{DEFAULT_SCOPE}"'
         if token:
             www_auth += ', error="invalid_token"'
         response = JSONResponse(

@@ -127,6 +127,23 @@ def main() -> int:
     all_matched = all(any(r.search(s) for r in compiled) for s in samples_blocked)
     check("default_command_denylist_regex blocks Win+Linux", all_matched, f"patterns={len(compiled)}")
 
+    # 10. Issue #15: decode_process_bytes handles UTF-8, BOM, GBK/CP936, str, None, and bad bytes
+    gbk_sample = "已成功处理 1 个文件"
+    gbk_bytes = gbk_sample.encode("gbk")
+    bom_bytes = b"\xef\xbb\xbfhello utf8"
+    bad_bytes = b"\x80\xff\xfeinvalid"
+    check(
+        "decode_process_bytes handles UTF-8/BOM/GBK/fallback",
+        pos.decode_process_bytes(b"hello") == "hello"
+        and pos.decode_process_bytes(bom_bytes) == "hello utf8"
+        and pos.decode_process_bytes(gbk_bytes) == gbk_sample
+        and pos.decode_process_bytes("plain str") == "plain str"
+        and pos.decode_process_bytes(None) == ""
+        and pos.decode_process_bytes(b"") == ""
+        and isinstance(pos.decode_process_bytes(bad_bytes), str),
+        repr(pos.decode_process_bytes(gbk_bytes)),
+    )
+
     print(f"\n===PLATFORM_OS TEST SUMMARY===\nFailures: {FAILS}\n=============================")
     return 1 if FAILS else 0
 

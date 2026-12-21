@@ -179,11 +179,12 @@ def _default_perm_checker(path: Path) -> tuple[str, str]:
         proc = subprocess.run(
             ["icacls", str(path)],
             capture_output=True,
-            text=True,
             timeout=5,
             creationflags=pos.CREATE_NO_WINDOW,
         )
-        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        out = pos.decode_process_bytes(proc.stdout) + "\n" + pos.decode_process_bytes(proc.stderr)
+        if not out.strip():
+            return "WARN", f"Unable to inspect Windows ACL for {path.name}"
         low = out.lower()
         if "everyone:" in low or "builtin\\users:" in low:
             return "WARN", f"{path.name} ACL grants broad Everyone/Users access"

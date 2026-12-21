@@ -222,6 +222,7 @@ If Gemini Web occasionally drops the MCP connection even in Tailscale mode:
 1. **Use `stateless_http: true` & `keep_alive_timeout: 120` (default since `v1.2.1+`)**: Avoids server-side session-expiry `404` errors (`mcp-session-id` mismatch) and helps survive brief Tailscale DERP network blips. **Note on restarts (`INC-008`):** restarting the agent during an active Gemini Web session can still trigger temporary upstream connector backoff (~20s timeouts or hidden tools until Gemini Web re-polls); avoid full restarts mid-session, or use the Dashboard MCP-only graceful restart (`POST /api/control/restart_mcp`) instead of full teardown/re-apply cycles.
 2. **Prevent PC Sleep / Wi-Fi Power Saving**: On laptops, disable automatic Sleep while plugged in and disable Wi-Fi adapter power-saving mode (or invoke `prevent_sleep(enabled=True)` during long tasks).
 3. **Check Conflicting VPNs**: Other active VPN clients (e.g., Cloudflare WARP, corporate VPNs) can interrupt Tailscale routing; pause them when using Tailscale Funnel.
+4. **Firefox OAuth Linking Blocks**: Firefox Enhanced Tracking Protection can block the cross-origin OAuth redirect chain (`gemini.google.com` → `*.ts.net/oauth/authorize` → `googleusercontent.com`). Complete the initial Gemini OAuth linking in a Chromium-based browser (Chrome/Edge) or temporarily allow the site's redirect exception during linking (without disabling global browser protection); once linked, it continues working in Firefox.
 
 ## Security Notice
 
