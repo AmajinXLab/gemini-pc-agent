@@ -421,6 +421,94 @@ def run_doctor_tests() -> int:
         doctor.pos.IS_WINDOWS = orig_is_win
         doctor.subprocess.run = orig_subproc_run
 
+    # D11: Watchdog Direct-Launch PID Ownership (systemd / non-wrapper launch)
+    print("\n=== D11: Watchdog Direct-Launch PID Ownership ===")
+    import watchdog as wd_mod
+    from types import SimpleNamespace as _SNS
+
+    with tempfile.TemporaryDirectory(prefix=".gpa_d11_wd_", dir=Path.home()) as d11_td:
+        d11_dir = Path(d11_td)
+        d11_logs = d11_dir / "logs"
+        d11_logs.mkdir(parents=True, exist_ok=True)
+
+        orig_logs, orig_state, orig_hb = wd_mod.LOGS, wd_mod.STATE, wd_mod.HEARTBEAT
+        try:
+            wd_mod.LOGS = d11_logs
+            wd_mod.STATE = d11_logs / "state.json"
+            wd_mod.HEARTBEAT = d11_logs / "heartbeat.json"
+            wd_mod.write_state(watchdog_pid=4242, mode="tailscale")
+            wd_mod.write_heartbeat(_SNS(pid=4243), None, "tailscale", 8767, admin=_SNS(pid=4244), admin_port=8768)
+            st_d11 = json.loads(wd_mod.STATE.read_text(encoding="utf-8"))
+            hb_d11 = json.loads(wd_mod.HEARTBEAT.read_text(encoding="utf-8"))
+            check(
+                "D11a: watchdog atomic write_state and write_heartbeat record watchdog_pid",
+                st_d11.get("watchdog_pid") == 4242 and hb_d11.get("watchdog_pid") == os.getpid(),
+                f"state={st_d11.get('watchdog_pid')} hb={hb_d11.get('watchdog_pid')}",
+            )
+        finally:
+            wd_mod.LOGS, wd_mod.STATE, wd_mod.HEARTBEAT = orig_logs, orig_state, orig_hb
+
+        # Setup isolated doctor sandbox
+        (d11_dir / ".venv" / ("Scripts" if os.name == "nt" else "bin")).mkdir(parents=True, exist_ok=True)
+        (d11_dir / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")).write_text("", encoding="utf-8")
+        (d11_dir / "VERSION").write_text("1.8.1\n", encoding="utf-8")
+        (d11_dir / "secret-token.txt").write_text("fake_d11_mcp_token_12345\n", encoding="utf-8")
+        (d11_dir / "admin-token.txt").write_text("fake_d11_adm_token_12345\n", encoding="utf-8")
+        c_d11 = copy.deepcopy(cfg.DEFAULT_CONFIG)
+        c_d11["tunnel"]["https_port"] = 8443
+        (d11_dir / "config.json").write_text(json.dumps(c_d11, indent=2) + "\n", encoding="utf-8")
+        now_iso = datetime.now().isoformat(timespec="seconds")
+
+        def _d11_http(url: str) -> dict[str, Any]:
+            if url.endswith("/health"):
+                return {"ok": True, "status": 200, "body": '{"status":"ok"}', "error": ""}
+            return {"ok": False, "status": 401, "body": "unauthorized", "error": "HTTP 401"}
+
+        # D11b: stale watchdog_pid in state.json overridden by live watchdog_pid in heartbeat.json
+        (d11_logs / "state.json").write_text(json.dumps({"watchdog_pid": 999998, "server_pid": 1002, "admin_pid": 1003}), encoding="utf-8")
+        (d11_logs / "heartbeat.json").write_text(
+            json.dumps({"alive": True, "timestamp": now_iso, "watchdog_pid": 1001, "server_pid": 1002, "admin_pid": 1003}),
+            encoding="utf-8",
+        )
+        rep_live = doctor.run_doctor(
+            d11_dir,
+            dep_checker=lambda: {"mcp": "1.30.0", "starlette": "0.52.1", "uvicorn": "0.42.0", "PyJWT": "2.10.0", "playwright": "1.50.0", "Pillow": "11.0.0"},
+            http_probe=_d11_http,
+            pid_checker=lambda pid: pid in {1001, 1002, 1003},
+            tcp_probe=lambda h, p: True,
+            ts_probe=lambda h, t, e: {"available": True, "port_status": "owned_match", "available_ports": [443, 10000]},
+            perm_checker=lambda p: ("PASS", "ok"),
+            now_dt=datetime.fromisoformat(now_iso),
+        )
+        svc_live = next((c for c in rep_live["checks"] if c["name"] == "service_pids"), {})
+        check(
+            "D11b: doctor prefers live heartbeat watchdog_pid over stale state.json",
+            svc_live.get("status") == "PASS" and "watchdog=1001" in str(svc_live.get("detail")),
+            str(svc_live),
+        )
+
+        # D11c: dead watchdog_pid in both heartbeat.json and state.json still triggers WARN
+        (d11_logs / "heartbeat.json").write_text(
+            json.dumps({"alive": True, "timestamp": now_iso, "watchdog_pid": 999998, "server_pid": 1002, "admin_pid": 1003}),
+            encoding="utf-8",
+        )
+        rep_dead = doctor.run_doctor(
+            d11_dir,
+            dep_checker=lambda: {"mcp": "1.30.0", "starlette": "0.52.1", "uvicorn": "0.42.0", "PyJWT": "2.10.0", "playwright": "1.50.0", "Pillow": "11.0.0"},
+            http_probe=_d11_http,
+            pid_checker=lambda pid: pid in {1002, 1003},
+            tcp_probe=lambda h, p: True,
+            ts_probe=lambda h, t, e: {"available": True, "port_status": "owned_match", "available_ports": [443, 10000]},
+            perm_checker=lambda p: ("PASS", "ok"),
+            now_dt=datetime.fromisoformat(now_iso),
+        )
+        svc_dead = next((c for c in rep_dead["checks"] if c["name"] == "service_pids"), {})
+        check(
+            "D11c: doctor warns when recorded watchdog_pid is dead",
+            svc_dead.get("status") == "WARN" and "watchdog=999998" in str(svc_dead.get("detail")),
+            str(svc_dead),
+        )
+
     check("Zero production runtime delta", prod_before == _snapshot_prod())
     print(f"\n=== M5 Doctor Diagnostic Checks Finished: FAILS={FAILS} ===")
     return FAILS

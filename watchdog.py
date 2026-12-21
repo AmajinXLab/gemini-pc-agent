@@ -25,6 +25,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -370,11 +371,26 @@ def read_state() -> dict:
         return {}
 
 
+def _atomic_write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(payload, indent=2))
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.remove(tmp_name)
+            except OSError:
+                pass
+
+
 def write_state(**kw) -> None:
     data = read_state()
     data.update(kw)
     try:
-        STATE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        _atomic_write_json(STATE, data)
     except OSError:
         pass
 
@@ -930,21 +946,19 @@ def run_due_scheduled_tasks() -> None:
 
 def write_heartbeat(server, tunnel, mode: str, port: int, admin=None, admin_port: int | None = None) -> None:
     try:
-        HEARTBEAT.write_text(
-            json.dumps(
-                {
-                    "alive": True,
-                    "timestamp": datetime.now().isoformat(timespec="seconds"),
-                    "server_pid": server.pid if server else None,
-                    "admin_pid": admin.pid if admin else None,
-                    "tunnel_pid": tunnel.pid if tunnel else None,
-                    "mode": mode,
-                    "port": port,
-                    "admin_port": admin_port,
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
+        _atomic_write_json(
+            HEARTBEAT,
+            {
+                "alive": True,
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
+                "watchdog_pid": os.getpid(),
+                "server_pid": server.pid if server else None,
+                "admin_pid": admin.pid if admin else None,
+                "tunnel_pid": tunnel.pid if tunnel else None,
+                "mode": mode,
+                "port": port,
+                "admin_port": admin_port,
+            },
         )
     except OSError:
         pass
@@ -1000,6 +1014,7 @@ def main() -> int:
         f"token={'yes' if token else 'no'})"
     )
     write_state(
+        watchdog_pid=os.getpid(),
         mode=mode,
         target=target,
         port=PORT,

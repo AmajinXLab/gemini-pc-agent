@@ -9,6 +9,7 @@
 - **Latest Verification Status (`2026-12-21`):**
   - **`Cross-Platform CI` (`#50823907507` on `main` `9fcd844`):** **PASS** (Ubuntu Python `3.11`–`3.14`, Windows Python `3.11`–`3.13`, `Browser SSRF` Linux & Windows).
   - **`Release Assets` (`#50823913504` on tag `v1.8.1`):** **PASS** (`v1.8.1 - Gemini Agent` published with 6 verified assets + `SHA256SUMS.txt`).
+  - **Local Linux PC Server `.venv` (Python `3.14.4`):** `30/30` test suites **PASS** (`FAIL=0`), `release_gate.py` **PASS**, `systemd-analyze --user verify` clean, and Codex CLI follow-up review verified (with `F-1` backslash escaping disproven empirically against live `systemd`).
   - **Local CachyOS Linux `.venv` (Python `3.14.10`):** `14` core/security/platform test suites **PASS** (`FAIL=0`), `release_gate.py --tag v1.8.1` **PASS**.
   - **GitHub Tracker:** `0` open issues (`#13`, `#14`, `#15` closed), `2` open PRs (`#10`, `#11`, both `CHANGES_REQUESTED` with post-`v1.8.1` follow-up comments).
 - **Active Blockers:** None.

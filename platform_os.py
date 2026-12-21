@@ -1299,9 +1299,15 @@ def _linux_xdg_autostart_path() -> Path:
     return Path.home() / ".config" / "autostart" / "gemini-pc-agent.desktop"
 
 
+def _systemd_path(value: str | Path) -> str:
+    """Format an unquoted filesystem path for systemd path directives (e.g. WorkingDirectory=)."""
+    raw = str(value).replace("\r", "").replace("\n", "")
+    return raw.replace("%", "%%")
+
+
 def _systemd_quote(value: str | Path) -> str:
-    """Quote a filesystem path for systemd ExecStart / WorkingDirectory directives."""
-    raw = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    """Quote a command argument for systemd ExecStart / ExecStartPre directives."""
+    raw = str(value).replace("\r", "").replace("\n", "").replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
     return f'"{raw}"'
 
 
@@ -1321,7 +1327,7 @@ def _atomic_write_utf8(path: Path, text: str) -> None:
 
 
 def build_linux_systemd_unit(base_dir: Path, python_exe: Path | None = None) -> str:
-    """Build user-systemd unit content with quoted paths and pre-start runtime.json sync."""
+    """Build user-systemd unit content with unquoted WorkingDirectory=, quoted ExecStart* args, and pre-start runtime.json sync."""
     base = Path(base_dir).resolve()
     py = Path(python_exe) if python_exe is not None else venv_python(base, windowed=False)
     wd_script = base / "watchdog.py"
@@ -1332,7 +1338,7 @@ def build_linux_systemd_unit(base_dir: Path, python_exe: Path | None = None) -> 
         "Wants=network-online.target\n\n"
         "[Service]\n"
         "Type=simple\n"
-        f"WorkingDirectory={_systemd_quote(base)}\n"
+        f"WorkingDirectory={_systemd_path(base)}\n"
         f"ExecStartPre={_systemd_quote(py)} {_systemd_quote(wd_script)} --sync-runtime\n"
         f"ExecStart={_systemd_quote(py)} {_systemd_quote(wd_script)}\n"
         "Restart=on-failure\n"

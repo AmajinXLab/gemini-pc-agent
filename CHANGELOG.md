@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Linux `systemd` Autostart & Watchdog PID Ownership
+- `platform_os.py`, `tests/test_linux_parity.py`: split `_systemd_path()` (unquoted literal path with CR/LF stripped and `%` → `%%`) from `_systemd_quote()` (quoted `ExecStart*` args with CR/LF stripped and `\`, `"`, `%` escaped) so `WorkingDirectory=` loads cleanly in `systemd --user` (fixing `WorkingDirectory= path is not absolute`). Verified empirically with `systemd-analyze --user verify` and live `systemctl --user start` across spaces, `%`, `\`, and `"`.
+- `watchdog.py`, `doctor.py`, `tests/test_doctor.py`: added cross-platform `_atomic_write_json()` (`tempfile.mkstemp` + `os.replace`) for `state.json` and `heartbeat.json`, recorded `watchdog_pid=os.getpid()` directly from `watchdog.py` startup and heartbeats (independent of `start.sh` / `start.ps1`), and preferred live `heartbeat.json` `watchdog_pid` in `doctor.py` over stale `state.json` (`D11` regression checks added).
+
 ## [1.8.1] — 2026-12-21
 
 ### Config Integrity, OAuth HEAD Probe & Firefox Troubleshooting (`#13`)

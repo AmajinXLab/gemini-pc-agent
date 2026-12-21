@@ -339,7 +339,7 @@ def _check_processes(
             pass
 
     pid_map = {
-        "watchdog": st_data.get("watchdog_pid"),
+        "watchdog": hb_data.get("watchdog_pid") or st_data.get("watchdog_pid"),
         "server": hb_data.get("server_pid") or st_data.get("server_pid"),
         "admin": hb_data.get("admin_pid") or st_data.get("admin_pid"),
     }

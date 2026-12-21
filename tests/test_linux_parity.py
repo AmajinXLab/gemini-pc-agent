@@ -323,16 +323,55 @@ async def run_m4_tests() -> int:
             spaced_base.mkdir(parents=True, exist_ok=True)
             unit_text = pos.build_linux_systemd_unit(spaced_base, python_exe=Path("/opt/my venv/bin/python"))
             check(
-                "L4: systemd unit quotes paths, runs --sync-runtime, and omits system tailscaled.service",
-                'WorkingDirectory="' in unit_text
+                "L4: systemd unit leaves WorkingDirectory unquoted, quotes ExecStart* args, runs --sync-runtime, and omits system tailscaled.service",
+                'WorkingDirectory="' not in unit_text
+                and f"WorkingDirectory={spaced_base.resolve()}\n" in unit_text
+                and 'ExecStartPre="/opt/my venv/bin/python" "' in unit_text
+                and 'ExecStart="/opt/my venv/bin/python" "' in unit_text
                 and "dir with spaces" in unit_text
-                and "ExecStartPre=" in unit_text
                 and "--sync-runtime" in unit_text
                 and "After=network-online.target" in unit_text
                 and "tailscaled.service" not in unit_text
                 and "WantedBy=default.target" in unit_text,
                 unit_text,
             )
+
+            pct_base = tdp / "dir 100% ok"
+            pct_base.mkdir(parents=True, exist_ok=True)
+            pct_unit = pos.build_linux_systemd_unit(pct_base, python_exe=Path("/opt/100% venv/bin/python"))
+            pct_wd_expected = str(pct_base.resolve()).replace("%", "%%")
+            check(
+                "L4: systemd unit escapes '%' specifiers in WorkingDirectory and ExecStart*",
+                f"WorkingDirectory={pct_wd_expected}\n" in pct_unit
+                and 'ExecStart="/opt/100%% venv/bin/python" "' in pct_unit,
+                pct_unit,
+            )
+
+            check(
+                "L4: systemd helpers preserve literal backslash/quote in WorkingDirectory and escape ExecStart* args (stripping CR/LF)",
+                pos._systemd_path('/tmp/dir\\bs "q" 100%\r\n') == '/tmp/dir\\bs "q" 100%%'
+                and pos._systemd_quote('/opt/a\\b "c" 100%\r\n') == '"/opt/a\\\\b \\"c\\" 100%%"',
+            )
+
+            if not pos.IS_WINDOWS and pos.shutil.which("systemd-analyze"):
+                import subprocess as _sp
+                verify_unit = tdp / "gpa-parity-verify.service"
+                verify_unit.write_text(
+                    pos.build_linux_systemd_unit(spaced_base, python_exe=Path(sys.executable)),
+                    encoding="utf-8",
+                )
+                v_proc = _sp.run(
+                    ["systemd-analyze", "--user", "verify", str(verify_unit)],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                own_errs = [ln for ln in (v_proc.stderr + "\n" + v_proc.stdout).splitlines() if verify_unit.name in ln]
+                check(
+                    "L4: systemd-analyze --user verify accepts generated unit with spaces",
+                    len(own_errs) == 0,
+                    f"rc={v_proc.returncode} errs={own_errs}",
+                )
 
             # Sync runtime.json in isolated sandbox without printing secret token
             rt_written = watchdog.sync_runtime_from_config(env["runtime"])
