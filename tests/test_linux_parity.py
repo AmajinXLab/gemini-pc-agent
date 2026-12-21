@@ -321,13 +321,14 @@ async def run_m4_tests() -> int:
             print("\n=== L4: Non-Destructive Linux Autostart & Unit Integrity ===")
             spaced_base = tdp / "dir with spaces"
             spaced_base.mkdir(parents=True, exist_ok=True)
-            unit_text = pos.build_linux_systemd_unit(spaced_base, python_exe=Path("/opt/my venv/bin/python"))
+            py_spaced = Path("/opt/my venv/bin/python")
+            unit_text = pos.build_linux_systemd_unit(spaced_base, python_exe=py_spaced)
             check(
                 "L4: systemd unit leaves WorkingDirectory unquoted, quotes ExecStart* args, runs --sync-runtime, and omits system tailscaled.service",
                 'WorkingDirectory="' not in unit_text
                 and f"WorkingDirectory={spaced_base.resolve()}\n" in unit_text
-                and 'ExecStartPre="/opt/my venv/bin/python" "' in unit_text
-                and 'ExecStart="/opt/my venv/bin/python" "' in unit_text
+                and f"ExecStartPre={pos._systemd_quote(py_spaced)} {pos._systemd_quote(spaced_base.resolve() / 'watchdog.py')} --sync-runtime" in unit_text
+                and f"ExecStart={pos._systemd_quote(py_spaced)} {pos._systemd_quote(spaced_base.resolve() / 'watchdog.py')}" in unit_text
                 and "dir with spaces" in unit_text
                 and "--sync-runtime" in unit_text
                 and "After=network-online.target" in unit_text
@@ -338,12 +339,13 @@ async def run_m4_tests() -> int:
 
             pct_base = tdp / "dir 100% ok"
             pct_base.mkdir(parents=True, exist_ok=True)
-            pct_unit = pos.build_linux_systemd_unit(pct_base, python_exe=Path("/opt/100% venv/bin/python"))
+            py_pct = Path("/opt/100% venv/bin/python")
+            pct_unit = pos.build_linux_systemd_unit(pct_base, python_exe=py_pct)
             pct_wd_expected = str(pct_base.resolve()).replace("%", "%%")
             check(
                 "L4: systemd unit escapes '%' specifiers in WorkingDirectory and ExecStart*",
                 f"WorkingDirectory={pct_wd_expected}\n" in pct_unit
-                and 'ExecStart="/opt/100%% venv/bin/python" "' in pct_unit,
+                and f"ExecStart={pos._systemd_quote(py_pct)} {pos._systemd_quote(pct_base.resolve() / 'watchdog.py')}" in pct_unit,
                 pct_unit,
             )
 
