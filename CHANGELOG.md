@@ -2,10 +2,19 @@
 
 ## [Unreleased]
 
+### Security Hardening: Runtime Token Removal & Atomic Permissions (`2026-12-22`)
+- `security.py`, `watchdog.py`, `start.sh`, `start.ps1`: stopped storing the plaintext MCP bearer token in `logs/runtime.json` and eliminated Linux `argv` token exposure (`sys.argv[6]` in `start.sh`). Added `watchdog.load_mcp_token()` to read `secret-token.txt` directly in memory (respecting `auth.enabled`), added optional `mode: int | None = None` support to `security._write_json_atomic()` (atomic POSIX `os.open(..., mode)` + `os.chmod` before `os.replace`), and enforced `0600` permissions when writing `logs/runtime.json` in `watchdog.sync_runtime_from_config()` and `start.sh`.
+
+### Test Isolation & Dev Dependency Alignment (`2026-12-22`)
+- `tests/_isolated_harness.py`, `tests/test_linux_parity.py`, `tests/test_tailscale_isolation.py`, `tests/test_symlink_junction_containment.py`: isolated `watchdog.LOG_FILE`, `watchdog.HEARTBEAT`, `watchdog.STATE`, and `security.ACTION_LOG` to temporary test directories so test runs produce zero delta on production `logs/watchdog.log`, `logs/actions.log`, and `logs/runtime.json`; added `logs/watchdog.log` to `_PROD_TRACKED_FILES` and added regression checks for non-secret `0600` `runtime.json` and `load_mcp_token()`.
+- `requirements-dev.txt`, `.github/workflows/security-gate.yml`: pinned test-only dependencies (`pytest==9.2.0`, `websockets==17.4`) in `requirements-dev.txt` and wired the CI security-gate workflow to install from it while keeping runtime `requirements.txt` lean.
+- `docs/CURRENT-STATE.md`, `docs/NEXT-ACTIONS.md`: synchronized Linux production workspace paths (`~/src/gemini-pc-agent`, archive at `~/Project-Program/Gemini-PC-Agent-Archive`), `v1.8.2` release status, and post-`v1.8.2` verification evidence.
+
 ## [1.8.2] — 2026-12-21
 
 ### Linux `systemd` Autostart & Watchdog PID Ownership
 - `platform_os.py`, `tests/test_linux_parity.py`: split `_systemd_path()` (unquoted literal path with CR/LF stripped and `%` → `%%`) from `_systemd_quote()` (quoted `ExecStart*` args with CR/LF stripped and `\`, `"`, `%` escaped) so `WorkingDirectory=` loads cleanly in `systemd --user` (fixing `WorkingDirectory= path is not absolute`). Verified empirically with `systemd-analyze --user verify` and live `systemctl --user start` across spaces, `%`, `\`, and `"`.
+- `tests/test_linux_parity.py`: made `systemd` `ExecStart` / `ExecStartPre` path assertions OS-separator independent so Windows CI runners pass cleanly (`e6c9d3f`).
 - `watchdog.py`, `doctor.py`, `tests/test_doctor.py`: added cross-platform `_atomic_write_json()` (`tempfile.mkstemp` + `os.replace`) for `state.json` and `heartbeat.json`, recorded `watchdog_pid=os.getpid()` directly from `watchdog.py` startup and heartbeats (independent of `start.sh` / `start.ps1`), and preferred live `heartbeat.json` `watchdog_pid` in `doctor.py` over stale `state.json` (`D11` regression checks added).
 
 ## [1.8.1] — 2026-12-21
@@ -16,7 +25,7 @@
 - `README.md`: added troubleshooting guidance for Firefox Enhanced Tracking Protection blocking cross-origin Gemini OAuth redirect chains.
 
 ### Windows Subprocess Decoding, ACL Diagnostics & Detached Startup (`#15`)
-- `platform_os.py`, `doctor.py`, `tools/productivity.py`, `tailscale_manager.py`, `tests/test_platform_os.py`, `tests/test_doctor.py`: added `decode_process_bytes()` (`utf-8-sig` → `oem` → `mbcs` → `gbk` → `cp936` → `utf-8` replace) to prevent `UnicodeDecodeError` on non-UTF-8 Windows locales (`icacls`, `taskkill`, `powershell.exe`), and added explicit `encoding="utf-8", errors="replace"` in `tailscale_manager._run_cli()`.
+- `platform_os.py`, `doctor.py`, `tools/productivity.py`, `tailscale_manager.py`, `tests/test_platform_os.py`, `tests/test_doctor.py`: added `decode_process_bytes()` (`utf-8-sig` → `oem` → `mbcs` → `gbk` → `cp936` → `utf-8` replace) to prevent `UnicodeDecodeError` on non-UTF-8 Windows locales (`icacls`, `taskkill`, `powershell.exe`), made the Windows `decode_process_bytes()` test assertions cp1252-stdout and OEM-locale safe (`9fcd844`), and added explicit `encoding="utf-8", errors="replace"` in `tailscale_manager._run_cli()`.
 - `doctor.py`, `tests/test_doctor.py`: returned `WARN` instead of `PASS` when `icacls` exits `0` with empty stdout/stderr.
 - `start.ps1`: passed `Win32_ProcessStartup` with `ShowWindow = [uint16]0` in `Start-Detached` (with safe fallback) to suppress console window flashes when launching the watchdog.
 
