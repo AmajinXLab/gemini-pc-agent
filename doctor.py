@@ -21,10 +21,13 @@ import argparse
 import copy
 import importlib.metadata
 import importlib.util
+import ipaddress
 import json
 import os
 import platform
+import shutil
 import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -35,6 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 from unittest import mock
+from urllib.parse import urlsplit
 
 import capabilities
 import config as cfg
@@ -636,6 +640,71 @@ def _check_gui(*, caps_probe: Callable[[], dict[str, Any]]) -> list[dict[str, st
     return checks
 
 
+def _resolve_public_ipv4s(hostname: str, *, timeout: float = 3.0) -> list[str]:
+    """Best-effort public IPv4 lookup via `dig @1.1.1.1` to bypass local MagicDNS."""
+    dig_bin = shutil.which("dig")
+    if not dig_bin or not hostname:
+        return []
+    try:
+        proc = subprocess.run(
+            [dig_bin, "@1.1.1.1", "+short", "+time=2", "+tries=1", "A", hostname],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if proc.returncode != 0:
+            return []
+        out: list[str] = []
+        for line in proc.stdout.splitlines():
+            cand = line.strip()
+            if not cand:
+                continue
+            try:
+                addr = ipaddress.ip_address(cand)
+                if addr.version == 4 and not addr.is_private and not addr.is_loopback:
+                    out.append(cand)
+            except ValueError:
+                continue
+        return list(dict.fromkeys(out))
+    except Exception:
+        return []
+
+
+def _probe_https_ip(
+    hostname: str,
+    port: int,
+    ip: str,
+    path: str = "/health",
+    *,
+    timeout: float = 4.0,
+) -> dict[str, Any]:
+    """Probe HTTPS endpoint directly against a specific resolved ingress IP (with SNI)."""
+    import http.client
+
+    ctx = ssl.create_default_context()
+    raw_sock = None
+    tls_sock = None
+    try:
+        raw_sock = socket.create_connection((ip, port), timeout=timeout)
+        tls_sock = ctx.wrap_socket(raw_sock, server_hostname=hostname)
+        conn = http.client.HTTPSConnection(hostname, port, context=ctx, timeout=timeout)
+        conn.sock = tls_sock
+        conn.request("GET", path, headers={"Host": f"{hostname}:{port}" if port != 443 else hostname})
+        resp = conn.getresponse()
+        resp.read()
+        status = int(resp.status)
+        conn.close()
+        return {"ok": 200 <= status < 400, "status": status, "error": ""}
+    except Exception as exc:
+        for sock in (tls_sock, raw_sock):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+        return {"ok": False, "status": None, "error": str(exc)}
+
+
 def _check_endpoints(
     base_dir: Path,
     config_data: dict[str, Any],
@@ -680,6 +749,38 @@ def _check_endpoints(
         pub_res = http_probe(f"{pub_origin}/health")
         if pub_res.get("ok"):
             checks.append(_make_check("Endpoints", "public_tunnel_health", "PASS", f"GET {pub_origin}/health -> HTTP {pub_res.get('status')}"))
+            parsed_pub = urlsplit(pub_origin)
+            pub_host = (parsed_pub.hostname or "").lower()
+            pub_port = parsed_pub.port or 443
+            if parsed_pub.scheme == "https" and pub_host.endswith(".ts.net"):
+                pub_ips = _resolve_public_ipv4s(pub_host)
+                if len(pub_ips) >= 2:
+                    ok_ips: list[str] = []
+                    bad_ips: list[str] = []
+                    for ip in pub_ips:
+                        ip_res = _probe_https_ip(pub_host, pub_port, ip, "/health", timeout=4.0)
+                        if ip_res.get("ok"):
+                            ok_ips.append(ip)
+                        else:
+                            bad_ips.append(f"{ip} ({ip_res.get('error') or ip_res.get('status')})")
+                    if bad_ips:
+                        checks.append(
+                            _make_check(
+                                "Endpoints",
+                                "public_funnel_ips",
+                                "WARN",
+                                f"Partial Tailscale Funnel reachability: ok={ok_ips}, failed={bad_ips}",
+                            )
+                        )
+                    else:
+                        checks.append(
+                            _make_check(
+                                "Endpoints",
+                                "public_funnel_ips",
+                                "PASS",
+                                f"All {len(ok_ips)} public Funnel IPv4s healthy: {ok_ips}",
+                            )
+                        )
         else:
             checks.append(_make_check("Endpoints", "public_tunnel_health", "WARN", f"Public tunnel health failed ({pub_res.get('error') or pub_res.get('status')})"))
 

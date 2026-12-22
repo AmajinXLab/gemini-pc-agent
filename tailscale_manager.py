@@ -551,16 +551,25 @@ def safe_teardown_tunnel(
     if not cmds:
         return {"ok": True, "action": "skipped_not_owned", "commands": []}
 
+    funnel_off_ok = False
     for cmd in cmds:
         res = _run_cli(cmd, runner=runner, timeout=20)
         if res.returncode != 0:
             msg = (res.stderr or res.stdout or "").strip()
+            # On Tailscale 1.106+, `funnel --https=<port> off` already removes the
+            # backing serve handler, so the follow-up `serve --https=<port> off`
+            # can report "handler does not exist". Treat that as idempotent success.
+            is_serve_off = len(cmd) >= 4 and cmd[1] == "serve" and cmd[-1] == "off"
+            if funnel_off_ok and is_serve_off and "handler does not exist" in msg.lower():
+                continue
             return {
                 "ok": False,
                 "action": "error_teardown",
                 "commands": cmds,
                 "error": msg or f"command exited {res.returncode}",
             }
+        if len(cmd) >= 4 and cmd[1] == "funnel" and cmd[-1] == "off":
+            funnel_off_ok = True
 
     return {"ok": True, "action": "torn_down", "commands": cmds}
 
