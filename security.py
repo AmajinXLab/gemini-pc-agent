@@ -182,11 +182,27 @@ def _read_json_retry(path: Path, default: Any) -> Any:
     return default
 
 
-def _write_json_atomic(path: Path, data: Any) -> None:
+def _write_json_atomic(path: Path, data: Any, *, mode: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    tmp.write_text(payload, encoding="utf-8")
+    if mode is not None and os.name != "nt":
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        try:
+            os.chmod(tmp, mode)
+        except OSError:
+            pass
+    else:
+        tmp.write_text(payload, encoding="utf-8")
     last_err: Exception | None = None
     for _ in range(8):
         try:

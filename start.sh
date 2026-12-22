@@ -338,9 +338,11 @@ if [[ -f "$ROOT/secret-token.txt" ]]; then
   TOKEN="$(tr -d '\r\n' < "$ROOT/secret-token.txt")"
 fi
 
-# Write logs/runtime.json BEFORE spawning watchdog
+# Write non-secret logs/runtime.json atomically (0600) BEFORE spawning watchdog.
+# The watchdog loads the MCP token directly from secret-token.txt, so the token is
+# neither stored in runtime.json nor exposed in process command-line arguments.
 "$VENV_PY" -c '
-import json, sys
+import json, os, secrets, sys
 from pathlib import Path
 rt = {
     "mode": sys.argv[1],
@@ -348,13 +350,19 @@ rt = {
     "https_port": int(sys.argv[3]),
     "force_overwrite": sys.argv[4] == "1",
     "target": int(sys.argv[5]),
-    "token": sys.argv[6],
     "port": int(sys.argv[5]),
-    "admin_enabled": sys.argv[7] == "1",
-    "admin_port": int(sys.argv[8]),
+    "admin_enabled": sys.argv[6] == "1",
+    "admin_port": int(sys.argv[7]),
 }
-Path(sys.argv[9]).write_text(json.dumps(rt, indent=2) + "\n", encoding="utf-8")
-' "$MODE" "$EXPOSE" "$HTTPS_PORT" "$FORCE_OVERWRITE" "$PORT" "$TOKEN" "$ADMIN_ENABLED" "$ADMIN_PORT" "$ROOT/logs/runtime.json"
+dest = Path(sys.argv[8])
+dest.parent.mkdir(parents=True, exist_ok=True)
+tmp = dest.with_name(f"{dest.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    fh.write(json.dumps(rt, indent=2) + "\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, dest)
+' "$MODE" "$EXPOSE" "$HTTPS_PORT" "$FORCE_OVERWRITE" "$PORT" "$ADMIN_ENABLED" "$ADMIN_PORT" "$ROOT/logs/runtime.json"
 
 if [[ "$MODE" == "cloudflare" ]]; then
   : > "$ROOT/logs/tunnel.log"

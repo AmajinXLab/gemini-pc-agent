@@ -54,8 +54,7 @@ jobs:
             VENV_PY=".venv/bin/python"
           fi
           "$VENV_PY" -m pip install --upgrade pip -q
-          "$VENV_PY" -m pip install -r requirements.txt -q
-          "$VENV_PY" -m pip install -q "pytest==9.2.0" "websockets==17.4"
+          "$VENV_PY" -m pip install -r requirements.txt -r requirements-dev.txt -q
           "$VENV_PY" -c "from importlib.metadata import version; v=version('mcp'); assert v.startswith('1.'), v; print('mcp version:', v)"
 
       - name: Compile all Python sources
@@ -193,8 +192,7 @@ jobs:
           python -m venv .venv
           if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
           "$VENV_PY" -m pip install --upgrade pip -q
-          "$VENV_PY" -m pip install -r requirements.txt -q
-          "$VENV_PY" -m pip install -q "pytest==9.2.0" "websockets==17.4"
+          "$VENV_PY" -m pip install -r requirements.txt -r requirements-dev.txt -q
           "$VENV_PY" -m playwright install chromium
 
       - name: Run browser SSRF runtime suite

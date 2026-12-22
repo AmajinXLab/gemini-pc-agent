@@ -56,7 +56,7 @@ def check(label: str, cond: bool, detail: str = "") -> None:
 
 def _snapshot_production_state() -> dict[str, Any]:
     state: dict[str, Any] = {}
-    for pattern in ["config.json", "memory.md", "prompts.json", "undo/index.json", "logs/actions.log", "logs/runtime.json"]:
+    for pattern in ["config.json", "memory.md", "prompts.json", "undo/index.json", "logs/actions.log", "logs/watchdog.log", "logs/runtime.json"]:
         p = ROOT / pattern
         if p.exists():
             try:
@@ -137,6 +137,9 @@ def _isolated_sandbox(tdp: Path):
         stack.enter_context(mock.patch.object(admin, "URL_FILE", runtime_dir / "public-url.txt"))
         stack.enter_context(mock.patch.object(watchdog, "BASE", runtime_dir))
         stack.enter_context(mock.patch.object(watchdog, "LOGS", runtime_dir / "logs"))
+        stack.enter_context(mock.patch.object(watchdog, "LOG_FILE", runtime_dir / "logs" / "watchdog.log"))
+        stack.enter_context(mock.patch.object(watchdog, "HEARTBEAT", runtime_dir / "logs" / "heartbeat.json"))
+        stack.enter_context(mock.patch.object(watchdog, "STATE", runtime_dir / "logs" / "watchdog-state.json"))
         stack.enter_context(mock.patch.object(watchdog, "RUNTIME", runtime_dir / "logs" / "runtime.json"))
         yield {
             "root": tdp,
@@ -375,12 +378,42 @@ async def run_m4_tests() -> int:
                     f"rc={v_proc.returncode} errs={own_errs}",
                 )
 
-            # Sync runtime.json in isolated sandbox without printing secret token
+            # Sync runtime.json in isolated sandbox: must NOT store plaintext MCP token and must enforce 0600 on POSIX
             rt_written = watchdog.sync_runtime_from_config(env["runtime"])
             rt_file = env["runtime"] / "logs" / "runtime.json"
+            rt_raw = rt_file.read_text(encoding="utf-8") if rt_file.is_file() else ""
+            rt_mode_ok = True if pos.IS_WINDOWS else ((rt_file.stat().st_mode & 0o777) == 0o600)
             check(
-                "L4: sync_runtime_from_config populates logs/runtime.json from config.json + token",
-                rt_file.is_file() and rt_written.get("token") == env["fake_token"] and rt_written.get("https_port") == 443,
+                "L4: sync_runtime_from_config writes non-secret logs/runtime.json (0600 on POSIX, no token)",
+                rt_file.is_file()
+                and "token" not in rt_written
+                and env["fake_token"] not in rt_raw
+                and rt_written.get("https_port") == 443
+                and rt_mode_ok,
+                f"keys={sorted(rt_written.keys())} mode_ok={rt_mode_ok}",
+            )
+            check(
+                "L4: load_mcp_token reads secret-token.txt directly in memory",
+                watchdog.load_mcp_token(env["runtime"]) == env["fake_token"],
+            )
+            disabled_cfg = copy.deepcopy(cfg.load(env["config"], force=True))
+            disabled_cfg["auth"]["enabled"] = False
+            cfg.save(disabled_cfg, env["config"])
+            check(
+                "L4: load_mcp_token returns empty string when auth.enabled is False",
+                watchdog.load_mcp_token(env["runtime"]) == "",
+            )
+            disabled_cfg["auth"]["enabled"] = True
+            cfg.save(disabled_cfg, env["config"])
+
+            start_sh_text = (ROOT / "start.sh").read_text(encoding="utf-8")
+            start_ps1_text = (ROOT / "start.ps1").read_text(encoding="utf-8")
+            check(
+                "L4: start.sh and start.ps1 omit plaintext token from runtime.json and CLI argv",
+                '"token":' not in start_sh_text
+                and '"$TOKEN" "$ADMIN_ENABLED"' not in start_sh_text
+                and "0o600" in start_sh_text
+                and "token           = $env:GEMINI_AGENT_TOKEN" not in start_ps1_text,
             )
 
             # Simulate Linux systemctl --user enable and disable (mocked, zero live systemd changes)

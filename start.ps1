@@ -498,10 +498,10 @@ function Start-Detached {
 $watchdogOut = Join-Path $Logs "watchdog.out.log"
 $watchdogErr = Join-Path $Logs "watchdog.err.log"
 
-# Write the runtime config BEFORE spawning the watchdog.
-# The watchdog reads this file at startup, and WMI-spawned processes do not
-# inherit environment variables - so this file is the only way it learns the
-# mode, the port and the token.
+# Write non-secret runtime config BEFORE spawning the watchdog.
+# The watchdog reads startup/tunnel settings from this file (WMI-spawned
+# processes do not inherit environment variables) and loads the MCP token
+# directly from secret-token.txt so secrets are never written to runtime.json.
 # `port` is the local MCP port; `target` is what the tunnel forwards to.
 @{
     mode            = $Mode
@@ -510,7 +510,6 @@ $watchdogErr = Join-Path $Logs "watchdog.err.log"
     force_overwrite = $ForceOverwrite
     target          = $Port
     port            = $Port
-    token           = $env:GEMINI_AGENT_TOKEN
     admin_enabled   = $AdminEnabled
     admin_port      = $AdminPort
 } | ConvertTo-Json | Set-Content -Path (Join-Path $Logs "runtime.json") -Encoding UTF8

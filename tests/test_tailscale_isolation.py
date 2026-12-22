@@ -194,14 +194,19 @@ def main() -> int:
     check("AC6: Restart finds owned_match -> already_configured", res_restart["ok"] and res_restart["action"] == "already_configured")
     check("AC6: Zero redundant CLI mutations on restart", len(runner.mutating_calls) == before_muts)
 
-    with patch.object(watchdog, "_tailscale_bin", return_value="tailscale"), \
-         patch("tailscale_manager.subprocess.run", side_effect=runner):
-        ok_wd = watchdog.tailscale_funnel_configured(expose="public", https_port=8443, target_port=8767)
-        check("AC6b: watchdog.tailscale_funnel_configured checks exact port/target", ok_wd is True)
-        bad_wd = watchdog.tailscale_funnel_configured(expose="public", https_port=443, target_port=8767)
-        check("AC6b: watchdog rejects OpenCode 443 as agent tunnel", bad_wd is False)
-        watchdog.spawn_tunnel("tailscale", 8767, 8767, expose="public", https_port=443, force_overwrite=False)
-        check("AC6c: watchdog.spawn_tunnel aborts safely on 443 conflict without mutating", len(runner.mutating_calls) == before_muts)
+    with tempfile.TemporaryDirectory() as ac6_tmp:
+        ac6_logs = Path(ac6_tmp) / "logs"
+        ac6_logs.mkdir(parents=True, exist_ok=True)
+        with patch.object(watchdog, "LOGS", ac6_logs), \
+             patch.object(watchdog, "LOG_FILE", ac6_logs / "watchdog.log"), \
+             patch.object(watchdog, "_tailscale_bin", return_value="tailscale"), \
+             patch("tailscale_manager.subprocess.run", side_effect=runner):
+            ok_wd = watchdog.tailscale_funnel_configured(expose="public", https_port=8443, target_port=8767)
+            check("AC6b: watchdog.tailscale_funnel_configured checks exact port/target", ok_wd is True)
+            bad_wd = watchdog.tailscale_funnel_configured(expose="public", https_port=443, target_port=8767)
+            check("AC6b: watchdog rejects OpenCode 443 as agent tunnel", bad_wd is False)
+            watchdog.spawn_tunnel("tailscale", 8767, 8767, expose="public", https_port=443, force_overwrite=False)
+            check("AC6c: watchdog.spawn_tunnel aborts safely on 443 conflict without mutating", len(runner.mutating_calls) == before_muts)
 
     # 7. Safe teardown removes ONLY agent-owned mappings and never emits reset
     td_foreign = tsm.safe_teardown_tunnel("tailscale", https_port=443, target_port=8767, runner=runner)
@@ -377,6 +382,7 @@ def main() -> int:
 
             with (
                 patch.object(watchdog, "LOGS", cf_logs),
+                patch.object(watchdog, "LOG_FILE", cf_logs / "watchdog.log"),
                 patch.object(watchdog, "BASE", tmp_root),
                 patch.object(watchdog, "_LAST_SYNCED_CF_URL", None),
                 patch.object(watchdog, "_cloudflared_bin", return_value="/usr/bin/cloudflared"),

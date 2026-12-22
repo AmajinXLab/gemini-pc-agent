@@ -15,6 +15,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -69,8 +70,13 @@ def main():
     # the containment behavior under test.
     base_tmp = Path.home() / ".phase0_symlink_containment_tmp"
     base_tmp.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=str(base_tmp)) as td:
+    with (
+        tempfile.TemporaryDirectory(dir=str(base_tmp)) as td,
+        mock.patch.object(security, "LOGS_DIR", Path(td).resolve() / "logs"),
+        mock.patch.object(security, "ACTION_LOG", Path(td).resolve() / "logs" / "actions.log"),
+    ):
         td = Path(td).resolve()
+        (td / "logs").mkdir(parents=True, exist_ok=True)
         allowed = td / "allowed"
         outside = td / "outside"
         allowed.mkdir()

@@ -1,0 +1,8 @@
+# Gemini PC Agent - development & test-only dependencies (matches CI security-gate.yml)
+#
+# Install into the project venv alongside runtime dependencies:
+#   .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt
+#   .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt
+
+pytest==9.2.0
+websockets==17.4

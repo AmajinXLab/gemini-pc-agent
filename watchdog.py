@@ -9,9 +9,10 @@ Keeps the MCP server and the public tunnel alive:
 
 Run detached (see start.ps1). Logs to logs\\watchdog.log.
 
-Configuration comes from logs\\runtime.json, NOT from environment variables:
-the process is spawned through WMI, which does not inherit the parent's
-environment.
+Non-secret runtime settings come from logs\\runtime.json, NOT from environment
+variables: the process may be spawned through WMI/systemd without inheriting
+shell variables. The MCP bearer token is never stored in runtime.json; it is
+loaded directly in memory from the configured token file (secret-token.txt).
 """
 
 from __future__ import annotations
@@ -395,11 +396,35 @@ def write_state(**kw) -> None:
         pass
 
 
+def load_mcp_token(base_dir: Path | None = None) -> str:
+    """Load the MCP bearer token directly from the configured token file (never runtime.json)."""
+    root = Path(base_dir).resolve() if base_dir is not None else BASE
+    try:
+        c = cfg.load(root / "config.json", force=True)
+    except Exception:
+        c = {}
+    auth = (c.get("auth") or {}) if isinstance(c, dict) else {}
+    if not bool(auth.get("enabled", True)):
+        return ""
+    token_name = str(auth.get("token_file", "secret-token.txt") or "secret-token.txt")
+    token_path = root / token_name
+    if token_path.is_file():
+        try:
+            tok = token_path.read_text(encoding="utf-8-sig").strip()
+            if tok:
+                return tok
+        except OSError:
+            pass
+    if base_dir is None:
+        return os.environ.get("GEMINI_AGENT_TOKEN", "").strip()
+    return ""
+
+
 def read_runtime() -> dict:
-    """Read runtime.json written by start script or synced from config.json.
+    """Read non-secret runtime.json written by start script or synced from config.json.
 
     WMI-spawned / systemd-spawned processes may not inherit shell environment variables,
-    so runtime configuration is synchronized into logs/runtime.json.
+    so non-secret runtime configuration is synchronized into logs/runtime.json.
     """
     try:
         c = cfg.load()
@@ -414,21 +439,20 @@ def read_runtime() -> dict:
         "https_port": tun.get("https_port", 443),
         "force_overwrite": bool(tun.get("force_overwrite", False)),
         "target": tun.get("target_port", srv.get("port", DEFAULT_PORT)),
-        "token": "",
         "port": srv.get("port", DEFAULT_PORT),
         "admin_enabled": bool(adm.get("enabled", True)),
         "admin_port": adm.get("port", 8768),
     }
     try:
         data = json.loads(RUNTIME.read_text(encoding="utf-8-sig"))
-        rt_cfg.update({k: v for k, v in data.items() if v is not None})
+        rt_cfg.update({k: v for k, v in data.items() if k != "token" and v is not None})
     except (OSError, ValueError):
         pass
     return rt_cfg
 
 
 def sync_runtime_from_config(base_dir: Path | None = None) -> dict:
-    """Refresh logs/runtime.json atomically from config.json + token file without logging secrets."""
+    """Refresh non-secret logs/runtime.json atomically from config.json (never stores tokens)."""
     root = Path(base_dir).resolve() if base_dir is not None else BASE
     logs_dir = root / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
@@ -438,16 +462,6 @@ def sync_runtime_from_config(base_dir: Path | None = None) -> dict:
     srv = (c.get("server") or {}) if isinstance(c, dict) else {}
     tun = (c.get("tunnel") or {}) if isinstance(c, dict) else {}
     adm = (c.get("admin") or {}) if isinstance(c, dict) else {}
-    auth = (c.get("auth") or {}) if isinstance(c, dict) else {}
-
-    token_name = str(auth.get("token_file", "secret-token.txt") or "secret-token.txt")
-    token_path = root / token_name
-    token_val = ""
-    if bool(auth.get("enabled", True)) and token_path.is_file():
-        try:
-            token_val = token_path.read_text(encoding="utf-8-sig").strip()
-        except OSError:
-            token_val = ""
 
     srv_port = int(srv.get("port", DEFAULT_PORT) or DEFAULT_PORT)
     rt = {
@@ -456,12 +470,11 @@ def sync_runtime_from_config(base_dir: Path | None = None) -> dict:
         "https_port": int(tun.get("https_port", 443) or 443),
         "force_overwrite": bool(tun.get("force_overwrite", False)),
         "target": int(tun.get("target_port", srv_port) or srv_port),
-        "token": token_val,
         "port": srv_port,
         "admin_enabled": bool(adm.get("enabled", True)),
         "admin_port": int(adm.get("port", 8768) or 8768),
     }
-    security._write_json_atomic(runtime_path, rt)
+    security._write_json_atomic(runtime_path, rt, mode=0o600)
     return rt
 
 
@@ -973,7 +986,7 @@ def main() -> int:
     mode = str(runtime.get("mode") or "tailscale").strip().lower()
     expose = str(runtime.get("expose") or "public").strip().lower()
     target = runtime.get("target")
-    token = str(runtime.get("token") or "").strip()
+    token = load_mcp_token()
     admin_enabled = bool(runtime.get("admin_enabled", True))
     try:
         admin_port = int(runtime.get("admin_port") or 8768)

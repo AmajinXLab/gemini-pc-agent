@@ -39,6 +39,7 @@ _PROD_TRACKED_FILES = (
     "AGENT_RULES.md",
     "undo/index.json",
     "logs/actions.log",
+    "logs/watchdog.log",
     "logs/runtime.json",
     "logs/jobs.json",
     "admin-totp.txt",
