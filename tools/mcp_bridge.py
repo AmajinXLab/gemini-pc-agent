@@ -16,11 +16,15 @@ Phase 0 changes:
 from __future__ import annotations
 
 import asyncio
+import copy
+import ipaddress
 import re
+import socket
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from mcp import ClientSession
 from mcp.client.sse import sse_client
@@ -35,11 +39,147 @@ import tool_registry as tr
 BASE_DIR = Path(__file__).resolve().parent.parent
 MCP_SERVERS_FILE = BASE_DIR / "mcp_servers.json"
 
+REDACTED_PLACEHOLDER = "[REDACTED]"
 _ID_RE = re.compile(r"^[a-z0-9_]{2,32}$")
 _CACHE_TTL_SEC = 45.0
 _cache_mtime: float = -1.0
 _cache_ts: float = 0.0
 _cached_tools: list[MCPTool] = []
+_active_tasks: set[asyncio.Task[Any]] = set()
+
+_BLOCKED_STDIO_SHELLS = frozenset({
+    "sh", "bash", "zsh", "dash", "ksh", "fish",
+    "cmd", "cmd.exe",
+    "powershell", "powershell.exe",
+    "pwsh", "pwsh.exe",
+    "wscript", "wscript.exe",
+    "cscript", "cscript.exe",
+    "mshta", "mshta.exe",
+})
+
+_BLOCKED_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+    "instance-data.ec2.internal",
+})
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ch in value for ch in ("\x00", "\r", "\n"))
+
+
+def _check_ip_allowed(
+    ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    allow_private_network: bool,
+) -> tuple[bool, str]:
+    mapped = getattr(ip_obj, "ipv4_mapped", None)
+    if mapped is not None:
+        ip_obj = mapped
+    if ip_obj.is_loopback:
+        return True, ""
+    if ip_obj.is_link_local:
+        return False, f"Link-local/metadata IP address '{ip_obj}' is blocked."
+    if ip_obj.is_unspecified or ip_obj.is_multicast or ip_obj.is_reserved:
+        return False, f"Reserved/non-routable IP address '{ip_obj}' is blocked."
+    if ip_obj.is_private and not allow_private_network:
+        return False, (
+            f"Private network IP address '{ip_obj}' is blocked by default "
+            "(enable allow_private_network explicitly to permit LAN endpoints)."
+        )
+    return True, ""
+
+
+def validate_remote_url(
+    url: str,
+    *,
+    allow_private_network: bool = False,
+    resolve_dns: bool = False,
+) -> tuple[bool, str]:
+    """Validate http/https MCP server URLs against cloud metadata and SSRF targets."""
+    raw = str(url or "").strip()
+    if not raw or _has_control_chars(raw):
+        return False, "valid http:// or https:// url without control characters is required."
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return False, "Invalid URL syntax."
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False, "valid http:// or https:// url is required for http/sse transport."
+    host = (parsed.hostname or "").strip()
+    if not host:
+        return False, "URL hostname is required."
+    if parsed.username is not None or parsed.password is not None:
+        return False, "Embedded credentials in MCP server URL are not allowed; use headers instead."
+
+    host_norm = host.lower().rstrip(".")
+    if host_norm in _BLOCKED_METADATA_HOSTS:
+        return False, f"Cloud metadata host '{host}' is blocked."
+
+    try:
+        ip_literal = ipaddress.ip_address(host_norm)
+    except ValueError:
+        ip_literal = None
+
+    if ip_literal is not None:
+        return _check_ip_allowed(ip_literal, allow_private_network=allow_private_network)
+
+    if resolve_dns and host_norm != "localhost":
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        try:
+            infos = socket.getaddrinfo(host_norm, port, type=socket.SOCK_STREAM)
+        except OSError:
+            return False, f"DNS resolution failed for {host}"
+        if not infos:
+            return False, f"DNS resolution failed for {host}"
+        for info in infos:
+            addr_str = info[4][0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr_str.split("%", 1)[0])
+            except ValueError:
+                return False, f"DNS resolved to invalid IP address '{addr_str}'."
+            ok_ip, err_ip = _check_ip_allowed(resolved_ip, allow_private_network=allow_private_network)
+            if not ok_ip:
+                return False, f"Resolved address for '{host}' blocked: {err_ip}"
+
+    return True, ""
+
+
+def redact_server_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a server entry safe for Dashboard API responses (redacts header/env values)."""
+    out = copy.deepcopy(entry)
+    headers = out.get("headers") if isinstance(out.get("headers"), dict) else {}
+    env = out.get("env") if isinstance(out.get("env"), dict) else {}
+    has_secrets = any(bool(str(v)) for v in headers.values()) or any(bool(str(v)) for v in env.values())
+    out["headers"] = {str(k): (REDACTED_PLACEHOLDER if str(v) else "") for k, v in headers.items()}
+    out["env"] = {str(k): (REDACTED_PLACEHOLDER if str(v) else "") for k, v in env.items()}
+    out["has_secrets"] = has_secrets
+    return out
+
+
+def merge_redacted_secrets(new_entry: dict[str, Any], existing: dict[str, Any] | None) -> dict[str, Any]:
+    """Preserve existing header/env secrets when an update sends REDACTED_PLACEHOLDER."""
+    if not existing or not isinstance(new_entry, dict):
+        return new_entry
+    merged = copy.deepcopy(new_entry)
+    for section in ("headers", "env"):
+        new_map = merged.get(section)
+        old_map = existing.get(section)
+        if isinstance(new_map, dict) and isinstance(old_map, dict):
+            for k, v in list(new_map.items()):
+                if str(v) == REDACTED_PLACEHOLDER and k in old_map:
+                    new_map[k] = str(old_map[k])
+    return merged
+
+
+def invalidate_cache() -> None:
+    """Clear the cached external tool discovery state."""
+    global _cache_mtime, _cache_ts, _cached_tools
+    _cache_mtime = -1.0
+    _cache_ts = 0.0
+    _cached_tools = []
 
 
 def sanitize_server_id(raw: str) -> str:
@@ -55,10 +195,8 @@ def load_servers() -> list[dict[str, Any]]:
 
 
 def save_servers(servers: list[dict[str, Any]]) -> None:
-    global _cache_mtime, _cache_ts
-    security._write_json_atomic(MCP_SERVERS_FILE, {"servers": servers})
-    _cache_mtime = -1.0
-    _cache_ts = 0.0
+    security._write_json_atomic(MCP_SERVERS_FILE, {"servers": servers}, mode=0o600)
+    invalidate_cache()
 
 
 def validate_server_entry(entry: dict[str, Any]) -> tuple[bool, dict[str, Any] | str]:
@@ -79,11 +217,38 @@ def validate_server_entry(entry: dict[str, Any]) -> tuple[bool, dict[str, Any] |
     url = str(entry.get("url") or "").strip()
     headers = entry.get("headers") if isinstance(entry.get("headers"), dict) else {}
     env = entry.get("env") if isinstance(entry.get("env"), dict) else {}
+    allow_private_network = bool(entry.get("allow_private_network", False))
 
-    if transport == "stdio" and not command:
-        return False, "command is required for stdio transport."
-    if transport in ("http", "sse") and not (url.startswith("http://") or url.startswith("https://")):
-        return False, "valid http:// or https:// url is required for http/sse transport."
+    if _has_control_chars(command) or any(_has_control_chars(a) for a in args) or _has_control_chars(url):
+        return False, "Control characters (NUL/CR/LF) are not permitted in command, args, or url."
+    norm_headers: dict[str, str] = {}
+    for k, v in headers.items():
+        ks, vs = str(k), str(v)
+        if _has_control_chars(ks) or _has_control_chars(vs):
+            return False, "Control characters (NUL/CR/LF) are not permitted in headers."
+        norm_headers[ks] = vs
+    norm_env: dict[str, str] = {}
+    for k, v in env.items():
+        ks, vs = str(k), str(v)
+        if _has_control_chars(ks) or _has_control_chars(vs):
+            return False, "Control characters (NUL/CR/LF) are not permitted in env."
+        norm_env[ks] = vs
+
+    if transport == "stdio":
+        if not command:
+            return False, "command is required for stdio transport."
+        cmd_base = Path(command.replace("\\", "/")).name.lower()
+        if cmd_base in _BLOCKED_STDIO_SHELLS:
+            return False, (
+                "Direct shell interpreters are blocked for stdio MCP servers; "
+                "invoke the server runtime/executable directly."
+            )
+    if transport in ("http", "sse"):
+        ok_url, err_url = validate_remote_url(
+            url, allow_private_network=allow_private_network, resolve_dns=False
+        )
+        if not ok_url:
+            return False, err_url
 
     # Phase 0: Default to enabled=false (default-deny until explicit admin review)
     enabled = bool(entry.get("enabled", False))
@@ -95,20 +260,25 @@ def validate_server_entry(entry: dict[str, Any]) -> tuple[bool, dict[str, Any] |
         "command": command,
         "args": args,
         "url": url,
-        "headers": {str(k): str(v) for k, v in headers.items()},
-        "env": {str(k): str(v) for k, v in env.items()},
+        "headers": norm_headers,
+        "env": norm_env,
+        "allow_private_network": allow_private_network,
         "enabled": enabled,
     }
 
 
 @asynccontextmanager
 async def _open_session(server_cfg: dict[str, Any]):
-    transport = server_cfg.get("transport", "stdio")
+    ok_cfg, parsed_or_err = validate_server_entry(server_cfg)
+    if not ok_cfg:
+        raise ValueError(str(parsed_or_err))
+    assert isinstance(parsed_or_err, dict)
+    transport = parsed_or_err["transport"]
     if transport == "stdio":
-        merged_env = pos.filter_subprocess_env(server_cfg.get("env"))
+        merged_env = pos.filter_subprocess_env(parsed_or_err.get("env"))
         params = StdioServerParameters(
-            command=str(server_cfg["command"]),
-            args=[str(a) for a in (server_cfg.get("args") or [])],
+            command=str(parsed_or_err["command"]),
+            args=[str(a) for a in (parsed_or_err.get("args") or [])],
             env=merged_env,
         )
         async with stdio_client(params) as (read, write):
@@ -116,14 +286,28 @@ async def _open_session(server_cfg: dict[str, Any]):
                 await session.initialize()
                 yield session
     elif transport == "http":
-        headers = server_cfg.get("headers") or None
-        async with streamablehttp_client(str(server_cfg["url"]), headers=headers) as (read, write, _):
+        ok_url, err_url = validate_remote_url(
+            str(parsed_or_err["url"]),
+            allow_private_network=bool(parsed_or_err.get("allow_private_network", False)),
+            resolve_dns=True,
+        )
+        if not ok_url:
+            raise ValueError(err_url)
+        headers = parsed_or_err.get("headers") or None
+        async with streamablehttp_client(str(parsed_or_err["url"]), headers=headers) as (read, write, _):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 yield session
     elif transport == "sse":
-        headers = server_cfg.get("headers") or None
-        async with sse_client(str(server_cfg["url"]), headers=headers) as (read, write):
+        ok_url, err_url = validate_remote_url(
+            str(parsed_or_err["url"]),
+            allow_private_network=bool(parsed_or_err.get("allow_private_network", False)),
+            resolve_dns=True,
+        )
+        if not ok_url:
+            raise ValueError(err_url)
+        headers = parsed_or_err.get("headers") or None
+        async with sse_client(str(parsed_or_err["url"]), headers=headers) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 yield session
@@ -153,13 +337,36 @@ async def discover_server_tools(server_cfg: dict[str, Any], timeout: float = 15.
                         annotations=t.annotations,
                     )
                 )
-                discovered.append({"name": t.name, "description": t.description or "", "inputSchema": t.inputSchema})
-            # Register discovered tools with the authoritative registry (default MUTATING, EXTERNAL scope)
-            if discovered:
-                tr.ToolRegistry.register_external_tools(sid, discovered, enabled=True, server_config=server_cfg)
+                ro_hint = bool(getattr(t.annotations, "readOnlyHint", False))
+                discovered.append({
+                    "name": t.name,
+                    "description": t.description or "",
+                    "inputSchema": t.inputSchema,
+                    "read_only_hint": ro_hint,
+                })
+            # Register discovered tools with the authoritative registry (always MUTATING, EXTERNAL scope).
+            # Call even when empty so stale tools from prior discovery are pruned.
+            tr.ToolRegistry.register_external_tools(
+                sid,
+                discovered,
+                enabled=bool(server_cfg.get("enabled", False)),
+                server_config=server_cfg,
+            )
             return out
 
-    return await asyncio.wait_for(_do(), timeout=timeout)
+    task = asyncio.create_task(_do())
+    _active_tasks.add(task)
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+    except asyncio.TimeoutError:
+        task.cancel()
+        try:
+            await asyncio.wait_for(task, timeout=2.0)
+        except (Exception, asyncio.CancelledError):
+            pass
+        raise
+    finally:
+        _active_tasks.discard(task)
 
 
 async def list_external_tools(*, force_refresh: bool = False) -> list[MCPTool]:
@@ -173,6 +380,12 @@ async def list_external_tools(*, force_refresh: bool = False) -> list[MCPTool]:
 
     # Phase 0: Default to disabled for security (fail-closed)
     servers = [s for s in load_servers() if s.get("enabled", False)]
+    enabled_ids = {str(s.get("id")) for s in servers if s.get("id")}
+    # Reconcile registry: remove tools belonging to servers that are no longer enabled
+    for reg_sid in list(tr.ToolRegistry.list_external_servers().keys()):
+        if reg_sid not in enabled_ids:
+            tr.ToolRegistry.unregister_external_server(reg_sid)
+
     if not servers:
         _cache_mtime = mtime
         _cache_ts = now
@@ -210,9 +423,14 @@ async def call_external_tool(prefixed_name: str, arguments: dict[str, Any], time
     if not parsed:
         raise ValueError(f"External MCP server for tool '{prefixed_name}' not found or disabled.")
     sid, real_name = parsed
-    srv = next((s for s in load_servers() if s.get("id") == sid and s.get("enabled", True)), None)
+    srv = next((s for s in load_servers() if s.get("id") == sid and s.get("enabled", False)), None)
     if not srv:
         raise ValueError(f"External MCP server '{sid}' is not enabled.")
+
+    # Enforce hard-protected secret/path denylist even in 'full' scope mode
+    arg_ok, arg_msg = security.check_external_tool_arguments(prefixed_name, arguments)
+    if not arg_ok:
+        raise ValueError(arg_msg)
 
     # Phase 0: Enforce Access Scope on external tool call
     scope_ok, scope_msg, _ = security.check_access_scope(prefixed_name, arguments)
@@ -231,7 +449,35 @@ async def call_external_tool(prefixed_name: str, arguments: dict[str, Any], time
                         item.text = security.sanitize_output(item.text)
             return res.content
 
-    return await asyncio.wait_for(_do(), timeout=timeout)
+    task = asyncio.create_task(_do())
+    _active_tasks.add(task)
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+    except asyncio.TimeoutError:
+        task.cancel()
+        try:
+            await asyncio.wait_for(task, timeout=2.0)
+        except (Exception, asyncio.CancelledError):
+            pass
+        raise
+    finally:
+        _active_tasks.discard(task)
+
+
+async def shutdown_bridge() -> None:
+    """Cancel in-flight external MCP bridge tasks, clear cache, and unregister external tools."""
+    tasks = list(_active_tasks)
+    for t in tasks:
+        if not t.done():
+            t.cancel()
+    if tasks:
+        try:
+            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=5.0)
+        except (asyncio.TimeoutError, Exception):
+            pass
+    _active_tasks.clear()
+    invalidate_cache()
+    tr.ToolRegistry.clear_all_external()
 
 
 async def test_server_connection(server_cfg: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:

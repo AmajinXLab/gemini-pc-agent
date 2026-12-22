@@ -637,10 +637,26 @@
       tdCat.textContent = t.category;
 
       const tdType = document.createElement("td");
+      const isExt = t.source === "external_mcp";
       const b = document.createElement("span");
-      b.className = "badge " + (t.read_only ? "ok-bg" : "warn-bg");
-      b.textContent = t.read_only ? "Read-only" : "Destructive";
+      b.className = "badge " + (isExt ? "warn-bg" : (t.read_only ? "ok-bg" : "warn-bg"));
+      b.textContent = isExt ? "External / Mutating" : (t.read_only ? "Read-only" : "Destructive");
       tdType.appendChild(b);
+      if (isExt) {
+        const eb = document.createElement("span");
+        eb.className = "badge muted";
+        eb.style.marginLeft = "6px";
+        eb.textContent = "External";
+        tdType.appendChild(eb);
+        if (t.read_only_hint === true) {
+          const rb = document.createElement("span");
+          rb.className = "badge ok-bg";
+          rb.style.marginLeft = "6px";
+          rb.textContent = "RO hint";
+          rb.title = "Informational readOnlyHint annotation from external server (still default-deny)";
+          tdType.appendChild(rb);
+        }
+      }
       if (t.available === false) {
         const ub = document.createElement("span");
         ub.className = "badge muted";
@@ -722,14 +738,15 @@
     await syncToolsDefaultPolicy();
   }
 
-  async function applyPreset(preset) {
+  async function applyPreset(preset, scope) {
+    const payload = scope ? { preset, scope } : { preset };
     const r = await api("/api/tools/policy", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ preset }),
+      body: JSON.stringify(payload),
     });
     if (r.ok) {
-      showToast(`Preset '${preset}' applied (hot-reload).`);
+      showToast(`Preset '${preset}'${scope ? ` (${scope})` : ""} applied (hot-reload).`);
       await loadTools();
     }
   }
@@ -1729,7 +1746,7 @@
     btn.addEventListener("click", () => runControl(btn.dataset.ctrl))
   );
   document.querySelectorAll("[data-preset]").forEach((btn) =>
-    btn.addEventListener("click", () => applyPreset(btn.dataset.preset))
+    btn.addEventListener("click", () => applyPreset(btn.dataset.preset, btn.dataset.scope || ""))
   );
   if ($("toolsDefaultPolicySelect")) {
     $("toolsDefaultPolicySelect").addEventListener("change", async () => {

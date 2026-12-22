@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -234,6 +235,9 @@ class PolicyFastMCP(FastMCP):
 
         # 7. Forward external MCP tools (F-603)
         if _mcp_bridge.parse_external_tool_name(name) is not None:
+            ok_ext, reason_ext = security.check_external_tool_arguments(name, args, config_data=_cfg)
+            if not ok_ext:
+                raise ToolError(reason_ext)
             try:
                 result = await _mcp_bridge.call_external_tool(name, args)
                 return _shape_tool_result(name, result)
@@ -1784,7 +1788,16 @@ def build_app(*, auth_mode_override: str | None = None) -> Starlette:
     routes = [*http_app.routes, *sse_app.routes, Route("/health", health, methods=["GET"])]
     if use_oauth:
         routes.extend(oauth_server.get_oauth_routes())
-    app = Starlette(routes=routes, lifespan=http_app.router.lifespan_context)
+    @asynccontextmanager
+    async def _lifespan(starlette_app: Starlette):
+        base_lifespan = http_app.router.lifespan_context
+        try:
+            async with base_lifespan(starlette_app):
+                yield
+        finally:
+            await _mcp_bridge.shutdown_bridge()
+
+    app = Starlette(routes=routes, lifespan=_lifespan)
     if STATELESS_HTTP:
         app = StatelessGetGuardMiddleware(app, enabled=True)
     if use_oauth:

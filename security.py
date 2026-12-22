@@ -243,6 +243,11 @@ def effective_policy(tool_name: str, config_data: dict[str, Any] | None = None) 
         # Unknown/unregistered tool -> deny (fail-closed)
         return "deny"
 
+    # External MCP tools from disabled servers are always denied (even with stale overrides)
+    if spec.source == "external_mcp":
+        if spec.external_server_id and not tr.ToolRegistry.is_external_server_enabled(spec.external_server_id):
+            return "deny"
+
     # Explicit per-tool override takes precedence
     if tool_name in overrides and overrides[tool_name] in ("allow", "ask", "deny"):
         return str(overrides[tool_name])
@@ -506,6 +511,87 @@ def _command_stays_in_projects(command: str, allowed_projects: list[str]) -> tup
     return True, ""
 
 
+_EXTERNAL_PATH_ARG_KEYS = frozenset({
+    "path", "file", "file_path", "filepath", "dir", "directory", "folder",
+    "cwd", "workdir", "working_directory", "root", "root_dir",
+    "source", "src", "destination", "dest", "dst", "target_path",
+    "repo_path", "output_path", "input_path",
+})
+_EXTERNAL_COMMAND_ARG_KEYS = frozenset({
+    "command", "cmd", "shell", "script", "code", "exec", "argv",
+})
+_EXTERNAL_COMMAND_NAME_TOKENS = (
+    "exec", "shell", "bash", "powershell", "pwsh", "terminal",
+    "command", "run_cmd", "run_command", "run_script", "spawn", "eval",
+)
+
+
+def _iter_external_arg_values(
+    obj: Any,
+    keys: frozenset[str],
+    *,
+    _depth: int = 0,
+    _max_depth: int = 6,
+):
+    """Recursively yield `(key, str_value)` for path/command-like keys in external tool arguments."""
+    if _depth > _max_depth:
+        return
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            ks = str(k).strip().lower()
+            if ks in keys:
+                if isinstance(v, str) and v.strip():
+                    yield ks, v.strip()
+                elif isinstance(v, list):
+                    for item in v:
+                        if isinstance(item, str) and item.strip():
+                            yield ks, item.strip()
+            if isinstance(v, (dict, list)):
+                yield from _iter_external_arg_values(v, keys, _depth=_depth + 1, _max_depth=_max_depth)
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, (dict, list)):
+                yield from _iter_external_arg_values(item, keys, _depth=_depth + 1, _max_depth=_max_depth)
+
+
+def _has_external_arg_key(obj: Any, keys: frozenset[str], *, _depth: int = 0, _max_depth: int = 4) -> bool:
+    if _depth > _max_depth:
+        return False
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k).strip().lower() in keys:
+                return True
+            if isinstance(v, (dict, list)) and _has_external_arg_key(v, keys, _depth=_depth + 1, _max_depth=_max_depth):
+                return True
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, (dict, list)) and _has_external_arg_key(item, keys, _depth=_depth + 1, _max_depth=_max_depth):
+                return True
+    return False
+
+
+def _is_external_command_tool(tool_name: str, arguments: dict[str, Any]) -> bool:
+    """Detect external MCP tools that execute arbitrary commands/scripts."""
+    short_name = tool_name.split("__", 1)[-1].lower()
+    if any(tok in short_name for tok in _EXTERNAL_COMMAND_NAME_TOKENS):
+        return True
+    return _has_external_arg_key(arguments, _EXTERNAL_COMMAND_ARG_KEYS, _max_depth=4)
+
+
+def check_external_tool_arguments(
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    config_data: dict[str, Any] | None = None,
+) -> tuple[bool, str]:
+    """Validate path-like arguments of an external MCP tool even when scope mode is 'full'."""
+    for _, val in _iter_external_arg_values(arguments or {}, _EXTERNAL_PATH_ARG_KEYS):
+        ok_p, msg_p = check_path_access(val, tool_name=tool_name, config_data=config_data)
+        if not ok_p:
+            return False, msg_p
+    return True, ""
+
+
 def check_access_scope(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     """Enforce F-602 Access Scope (`full` | `project` | `app` | `combined`).
 
@@ -535,6 +621,36 @@ def check_access_scope(tool_name: str, arguments: dict[str, Any]) -> tuple[bool,
     # --- Project scope rules ---
     project_active = mode in ("project", "combined")
     app_active = mode in ("app", "combined")
+
+    # --- External MCP tool rules (fail-closed for command/execution tools) ---
+    spec = tr.ToolRegistry.get(tool_name)
+    if spec is not None and spec.scope_kind == tr.ScopeKind.EXTERNAL:
+        if _is_external_command_tool(tool_name, args):
+            audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=external_command_fail_closed")
+            return (
+                False,
+                f"ERROR: External command/execution tool '{tool_name}' is blocked (fail-closed) in '{mode}' access scope mode.",
+                args,
+            )
+        ok_ext_args, msg_ext_args = check_external_tool_arguments(tool_name, args)
+        if not ok_ext_args:
+            return False, msg_ext_args, args
+        for _, val in _iter_external_arg_values(args, _EXTERNAL_PATH_ARG_KEYS):
+            if not project_active:
+                audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=external_path_blocked_in_app_mode")
+                return (
+                    False,
+                    f"ERROR: External tool '{tool_name}' path argument is blocked in '{mode}' scope mode.",
+                    args,
+                )
+            if not _path_in_projects(val, projects):
+                audit_log("scope_blocked", f"tool={tool_name} mode={mode} path={val}")
+                return (
+                    False,
+                    f"ERROR: External tool path '{val}' is outside allowed_projects ({projects}).",
+                    args,
+                )
+        return True, "", args
 
     if tool_name in _FILE_AND_GIT_TOOLS:
         if not project_active:

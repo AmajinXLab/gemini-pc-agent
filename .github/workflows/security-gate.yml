@@ -138,6 +138,7 @@ jobs:
             tests/test_egress_proxy_http.py \
             tests/test_egress_proxy_resource.py \
             tests/test_phase0_security.py \
+            tests/test_external_mcp_hardening.py \
             tests/test_phase8_context.py \
             tests/test_symlink_junction_containment.py \
             tests/test_dns_rebinding.py; do

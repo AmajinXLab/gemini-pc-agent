@@ -215,22 +215,21 @@ class ToolRegistry:
             server_config: Original server config for reference
 
         Returns:
-            Number of tools newly registered.
+            Number of tools registered for this server.
         """
-        registered = 0
         with cls._lock:
-            cls._external_servers[server_id] = {
-                "enabled": enabled,
-                "config": server_config or {},
-                "tool_names": [],
-            }
+            prev_srv = cls._external_servers.get(server_id)
+            prev_names = set(prev_srv.get("tool_names", [])) if prev_srv else set()
+            new_names: list[str] = []
+            seen: set[str] = set()
             for t in tools:
                 name = t.get("name")
                 if not name:
                     continue
                 prefixed = f"{server_id}__{name}"
-                if prefixed in cls._tools:
-                    continue  # already registered (idempotent)
+                if prefixed in seen:
+                    continue
+                seen.add(prefixed)
                 spec = ToolSpec(
                     name=prefixed,
                     category="External MCP",
@@ -238,12 +237,20 @@ class ToolRegistry:
                     scope_kind=ScopeKind.EXTERNAL,
                     source="external_mcp",
                     external_server_id=server_id,
-                    read_only_hint=False,
+                    mutates_state=True,
+                    read_only_hint=bool(t.get("read_only_hint", False)),
                 )
                 cls._tools[prefixed] = spec
-                cls._external_servers[server_id]["tool_names"].append(prefixed)
-                registered += 1
-        return registered
+                new_names.append(prefixed)
+            # Reconcile stale tools removed from the server since prior discovery
+            for stale in prev_names - seen:
+                cls._tools.pop(stale, None)
+            cls._external_servers[server_id] = {
+                "enabled": bool(enabled),
+                "config": server_config or {},
+                "tool_names": new_names,
+            }
+            return len(new_names)
 
     @classmethod
     def unregister_external_server(cls, server_id: str) -> int:
@@ -259,27 +266,12 @@ class ToolRegistry:
 
     @classmethod
     def set_external_server_enabled(cls, server_id: str, enabled: bool) -> bool:
-        """Enable/disable all tools from an external server."""
+        """Enable/disable all tools from an external server without mutating read_only_hint metadata."""
         with cls._lock:
             srv = cls._external_servers.get(server_id)
             if not srv:
                 return False
-            srv["enabled"] = enabled
-            # Also update tool specs' read_only_hint for quick policy checks
-            for tname in srv.get("tool_names", []):
-                spec = cls._tools.get(tname)
-                if spec:
-                    cls._tools[tname] = ToolSpec(
-                        name=spec.name,
-                        category=spec.category,
-                        risk_tier=spec.risk_tier,
-                        scope_kind=spec.scope_kind,
-                        path_args=spec.path_args,
-                        mutates_state=spec.mutates_state,
-                        source=spec.source,
-                        external_server_id=spec.external_server_id,
-                        read_only_hint=not enabled,  # disabled = hidden from list_tools
-                    )
+            srv["enabled"] = bool(enabled)
             return True
 
     @classmethod
