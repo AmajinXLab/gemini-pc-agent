@@ -12,8 +12,225 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+import re
 import threading
+from typing import Any
+
+
+_EXACT_PATH_PARAM_NAMES = {
+    "path",
+    "paths",
+    "file_path",
+    "filepath",
+    "file",
+    "files",
+    "source",
+    "src",
+    "destination",
+    "dest",
+    "dst",
+    "dir",
+    "directory",
+    "folder",
+    "root",
+    "cwd",
+    "workdir",
+    "working_directory",
+    "filename",
+    "file_name",
+    "outputpath",
+    "output_path",
+    "inputpath",
+    "input_path",
+    "target_path",
+    "sourcepdfpath",
+    "source_pdf_path",
+}
+
+_PATH_PARAM_SUFFIXES = (
+    "_path",
+    "path",
+    "_paths",
+    "paths",
+    "_file",
+    "_files",
+    "_dir",
+    "_directory",
+    "_folder",
+)
+
+_NON_PATH_PARAM_NAMES = {
+    "filepattern",
+    "file_pattern",
+    "glob",
+    "pattern",
+    "searchtype",
+    "search_type",
+}
+
+_EXACT_COMMAND_PARAM_NAMES = {
+    "command",
+    "cmd",
+    "shell_command",
+    "cmdline",
+    "script",
+    "exec",
+}
+
+_URL_FLAG_PARAM_NAMES = {
+    "isurl",
+    "is_url",
+    "as_url",
+    "fetch_url",
+}
+
+_PROCESS_TOOL_TOKENS = {"process", "shell", "exec", "command", "terminal", "repl", "session"}
+_MOVE_TOOL_TOKENS = {"move", "rename", "mv"}
+_DELETE_TOOL_TOKENS = {"delete", "remove", "unlink", "rmdir", "rm", "purge"}
+_WRITE_TOOL_TOKENS = {
+    "write",
+    "edit",
+    "patch",
+    "replace",
+    "append",
+    "update",
+    "modify",
+    "save",
+    "insert",
+    "overwrite",
+    "truncate",
+}
+_DESTRUCTIVE_PROCESS_TOKENS = {"kill", "terminate", "force"}
+
+
+def _tokenize_tool_name(raw_name: str) -> set[str]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(raw_name or ""))
+    return {tok.lower() for tok in re.split(r"[^A-Za-z0-9]+", spaced) if tok}
+
+
+def _is_path_param_name(prop_name: str, prop_schema: dict[str, Any] | None = None) -> bool:
+    low = prop_name.strip().lower()
+    if not low or low in _NON_PATH_PARAM_NAMES:
+        return False
+    if low in _EXACT_PATH_PARAM_NAMES:
+        return True
+    if any(low.endswith(suf) for suf in _PATH_PARAM_SUFFIXES):
+        # Avoid false positives on purely numeric/boolean fields
+        if isinstance(prop_schema, dict):
+            ptype = prop_schema.get("type")
+            if ptype in ("boolean", "integer", "number"):
+                return False
+        return True
+    if isinstance(prop_schema, dict):
+        fmt = str(prop_schema.get("format") or "").strip().lower()
+        if fmt in ("path", "file-path", "filepath"):
+            return True
+    return False
+
+
+def _collect_nested_path_keys(schema: Any, *, depth: int = 0, out: list[str] | None = None) -> list[str]:
+    if out is None:
+        out = []
+    if depth > 6 or not isinstance(schema, dict):
+        return out
+    props = schema.get("properties")
+    if isinstance(props, dict):
+        for k, v in props.items():
+            if depth > 0 and _is_path_param_name(str(k), v if isinstance(v, dict) else None):
+                if str(k) not in out:
+                    out.append(str(k))
+            _collect_nested_path_keys(v, depth=depth + 1, out=out)
+    for branch_key in ("items", "additionalProperties"):
+        branch = schema.get(branch_key)
+        if isinstance(branch, dict):
+            _collect_nested_path_keys(branch, depth=depth + 1, out=out)
+    for combo_key in ("anyOf", "oneOf", "allOf"):
+        combo = schema.get(combo_key)
+        if isinstance(combo, list):
+            for sub in combo:
+                _collect_nested_path_keys(sub, depth=depth + 1, out=out)
+    return out
+
+
+def analyze_external_tool_schema(
+    raw_tool_name: str,
+    input_schema: dict[str, Any] | None,
+    description: str = "",
+) -> dict[str, Any]:
+    """Derive path/command/URL-flag/undo metadata strictly from a tool's MCP inputSchema."""
+    has_schema = isinstance(input_schema, dict) and (
+        isinstance(input_schema.get("properties"), dict) or input_schema.get("type") == "object"
+    )
+    props = input_schema.get("properties") if isinstance(input_schema, dict) and isinstance(input_schema.get("properties"), dict) else {}
+    required_raw = input_schema.get("required") if isinstance(input_schema, dict) and isinstance(input_schema.get("required"), list) else []
+    required_args = tuple(str(r) for r in required_raw if isinstance(r, str))
+
+    schema_properties = tuple(str(k) for k in props.keys())
+    props_lower = {str(k).lower(): str(k) for k in props.keys()}
+    tokens = _tokenize_tool_name(raw_tool_name)
+
+    path_args: list[str] = []
+    command_args: list[str] = []
+    url_flag_args: list[str] = []
+
+    for prop_name, prop_schema in props.items():
+        pname = str(prop_name)
+        plow = pname.lower()
+        pschema = prop_schema if isinstance(prop_schema, dict) else None
+
+        if plow in _URL_FLAG_PARAM_NAMES:
+            url_flag_args.append(pname)
+            continue
+
+        if _is_path_param_name(pname, pschema):
+            path_args.append(pname)
+
+        if plow in _EXACT_COMMAND_PARAM_NAMES:
+            command_args.append(pname)
+        elif plow == "input" and ("pid" in props_lower or bool(tokens & _PROCESS_TOOL_TOKENS)):
+            command_args.append(pname)
+
+    nested_path_keys = [
+        k for k in _collect_nested_path_keys(input_schema) if k not in path_args
+    ] if has_schema else []
+
+    # Undo & mutation classification from tool semantics + schema path/command parameters
+    undo_kind = ""
+    mutates_state = False
+    risk_tier = RiskTier.MUTATING
+
+    has_any_path = bool(path_args or nested_path_keys)
+    if (tokens & _MOVE_TOOL_TOKENS) and len(path_args) >= 2:
+        undo_kind = "move_path"
+        mutates_state = True
+        risk_tier = RiskTier.DESTRUCTIVE
+    elif (tokens & _DELETE_TOOL_TOKENS) and has_any_path:
+        undo_kind = "delete_path"
+        mutates_state = True
+        risk_tier = RiskTier.DESTRUCTIVE
+    elif (tokens & _WRITE_TOOL_TOKENS) and has_any_path:
+        undo_kind = "write_file"
+        mutates_state = True
+        risk_tier = RiskTier.MUTATING
+    elif command_args or (tokens & _DESTRUCTIVE_PROCESS_TOKENS):
+        mutates_state = True
+        risk_tier = RiskTier.DESTRUCTIVE if (tokens & _DESTRUCTIVE_PROCESS_TOKENS) else RiskTier.MUTATING
+    elif tokens & {"create", "mkdir", "set", "start", "stop", "interact"}:
+        mutates_state = True
+        risk_tier = RiskTier.MUTATING
+
+    return {
+        "has_input_schema": has_schema,
+        "schema_properties": schema_properties,
+        "required_args": required_args,
+        "path_args": tuple(path_args),
+        "nested_path_keys": tuple(nested_path_keys),
+        "command_args": tuple(command_args),
+        "url_flag_args": tuple(url_flag_args),
+        "undo_kind": undo_kind,
+        "mutates_state": mutates_state,
+        "risk_tier": risk_tier,
+    }
 
 
 class RiskTier(str, Enum):
@@ -46,6 +263,14 @@ class ToolSpec:
     source: str = "builtin"          # "builtin" or "external_mcp"
     external_server_id: str | None = None  # For external MCP tools: the server ID prefix
     read_only_hint: bool = True      # Back-compat: matches ToolAnnotations.readOnlyHint
+    external_tool_name: str | None = None
+    command_args: tuple[str, ...] = field(default_factory=tuple)
+    url_flag_args: tuple[str, ...] = field(default_factory=tuple)
+    nested_path_keys: tuple[str, ...] = field(default_factory=tuple)
+    schema_properties: tuple[str, ...] = field(default_factory=tuple)
+    required_args: tuple[str, ...] = field(default_factory=tuple)
+    has_input_schema: bool = False
+    undo_kind: str = ""              # "", "write_file", "delete_path", "move_path"
 
 
 class ToolRegistry:
@@ -149,6 +374,23 @@ class ToolRegistry:
             ToolSpec("agent_bootstrap", "Context", RiskTier.READ_ONLY, ScopeKind.NONE, read_only_hint=True),
             ToolSpec("prompt_list", "Context", RiskTier.READ_ONLY, ScopeKind.NONE, read_only_hint=True),
             ToolSpec("prompt_get", "Context", RiskTier.READ_ONLY, ScopeKind.NONE, read_only_hint=True),
+
+            # Office / Word COM (Live Windows Word)
+            ToolSpec("word_get_active_document", "Office / Word", RiskTier.READ_ONLY, ScopeKind.GUI, read_only_hint=True),
+            ToolSpec("word_inspect_document", "Office / Word", RiskTier.READ_ONLY, ScopeKind.GUI, read_only_hint=True),
+            ToolSpec("word_append_text", "Office / Word", RiskTier.MUTATING, ScopeKind.GUI, mutates_state=True, read_only_hint=False),
+            ToolSpec("word_replace_text", "Office / Word", RiskTier.MUTATING, ScopeKind.GUI, mutates_state=True, read_only_hint=False),
+            ToolSpec("word_format_paragraph", "Office / Word", RiskTier.MUTATING, ScopeKind.GUI, mutates_state=True, read_only_hint=False),
+            ToolSpec("word_edit_paragraph", "Office / Word", RiskTier.MUTATING, ScopeKind.GUI, mutates_state=True, read_only_hint=False),
+            ToolSpec("word_insert_table", "Office / Word", RiskTier.MUTATING, ScopeKind.GUI, mutates_state=True, read_only_hint=False),
+            ToolSpec("word_insert_list", "Office / Word", RiskTier.MUTATING, ScopeKind.GUI, mutates_state=True, read_only_hint=False),
+            ToolSpec("word_insert_image", "Office / Word", RiskTier.MUTATING, ScopeKind.FILE, path_args=("image_path",), mutates_state=True, read_only_hint=False),
+            ToolSpec("word_page_setup", "Office / Word", RiskTier.MUTATING, ScopeKind.GUI, mutates_state=True, read_only_hint=False),
+            ToolSpec("word_set_header_footer", "Office / Word", RiskTier.MUTATING, ScopeKind.GUI, mutates_state=True, read_only_hint=False),
+            ToolSpec("word_manage_toc_and_fields", "Office / Word", RiskTier.MUTATING, ScopeKind.GUI, mutates_state=True, read_only_hint=False),
+            ToolSpec("word_manage_comments", "Office / Word", RiskTier.MUTATING, ScopeKind.GUI, mutates_state=True, read_only_hint=False),
+            ToolSpec("word_insert_page_break", "Office / Word", RiskTier.MUTATING, ScopeKind.GUI, mutates_state=True, read_only_hint=False),
+            ToolSpec("word_export_pdf", "Office / Word", RiskTier.MUTATING, ScopeKind.FILE, path_args=("output_path",), mutates_state=True, read_only_hint=False),
         ]
 
         with cls._lock:
@@ -219,30 +461,63 @@ class ToolRegistry:
         """
         registered = 0
         with cls._lock:
-            cls._external_servers[server_id] = {
-                "enabled": enabled,
-                "config": server_config or {},
-                "tool_names": [],
-            }
+            old_srv = cls._external_servers.get(server_id)
+            old_names = set(old_srv.get("tool_names", [])) if old_srv else set()
+            new_names: list[str] = []
+
             for t in tools:
-                name = t.get("name")
+                name = str(t.get("name") or "").strip()
                 if not name:
                     continue
                 prefixed = f"{server_id}__{name}"
-                if prefixed in cls._tools:
-                    continue  # already registered (idempotent)
+                existing = cls._tools.get(prefixed)
+                # Never let an external MCP server overwrite a built-in tool
+                if existing is not None and existing.source != "external_mcp":
+                    continue
+                raw_schema = t.get("inputSchema")
+                if raw_schema is None:
+                    raw_schema = t.get("input_schema")
+                meta = analyze_external_tool_schema(
+                    name,
+                    raw_schema if isinstance(raw_schema, dict) else None,
+                    str(t.get("description") or ""),
+                )
                 spec = ToolSpec(
                     name=prefixed,
                     category="External MCP",
-                    risk_tier=RiskTier.MUTATING,  # default-deny until reviewed
+                    risk_tier=meta["risk_tier"],  # default-deny in effective_policy() until explicitly reviewed
                     scope_kind=ScopeKind.EXTERNAL,
+                    path_args=meta["path_args"],
+                    mutates_state=meta["mutates_state"],
                     source="external_mcp",
                     external_server_id=server_id,
                     read_only_hint=False,
+                    external_tool_name=name,
+                    command_args=meta["command_args"],
+                    url_flag_args=meta["url_flag_args"],
+                    nested_path_keys=meta["nested_path_keys"],
+                    schema_properties=meta["schema_properties"],
+                    required_args=meta["required_args"],
+                    has_input_schema=meta["has_input_schema"],
+                    undo_kind=meta["undo_kind"],
                 )
+                is_new = prefixed not in cls._tools
                 cls._tools[prefixed] = spec
-                cls._external_servers[server_id]["tool_names"].append(prefixed)
-                registered += 1
+                new_names.append(prefixed)
+                if is_new:
+                    registered += 1
+
+            # Remove tools that disappeared from this server's schema (fail-closed)
+            for stale in old_names - set(new_names):
+                stale_spec = cls._tools.get(stale)
+                if stale_spec and stale_spec.source == "external_mcp" and stale_spec.external_server_id == server_id:
+                    cls._tools.pop(stale, None)
+
+            cls._external_servers[server_id] = {
+                "enabled": enabled,
+                "config": server_config or {},
+                "tool_names": new_names,
+            }
         return registered
 
     @classmethod
@@ -265,7 +540,6 @@ class ToolRegistry:
             if not srv:
                 return False
             srv["enabled"] = enabled
-            # Also update tool specs' read_only_hint for quick policy checks
             for tname in srv.get("tool_names", []):
                 spec = cls._tools.get(tname)
                 if spec:
@@ -278,7 +552,15 @@ class ToolRegistry:
                         mutates_state=spec.mutates_state,
                         source=spec.source,
                         external_server_id=spec.external_server_id,
-                        read_only_hint=not enabled,  # disabled = hidden from list_tools
+                        read_only_hint=False,
+                        external_tool_name=spec.external_tool_name,
+                        command_args=spec.command_args,
+                        url_flag_args=spec.url_flag_args,
+                        nested_path_keys=spec.nested_path_keys,
+                        schema_properties=spec.schema_properties,
+                        required_args=spec.required_args,
+                        has_input_schema=spec.has_input_schema,
+                        undo_kind=spec.undo_kind,
                     )
             return True
 

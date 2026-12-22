@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -39,6 +40,7 @@ import oauth_server
 import platform_os as pos
 import process_supervisor
 import security
+import tool_registry as tr
 
 pos.ensure_display_env()
 
@@ -73,6 +75,7 @@ from tools import power_sys as _tools_power_sys
 from tools import productivity as _tools_productivity
 from tools import uia as _tools_uia
 from tools import window_ext as _tools_window_ext
+from tools import word_com as _tools_word_com
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -153,11 +156,21 @@ class PolicyFastMCP(FastMCP):
         if not ok_rl:
             raise ToolError(reason_rl)
 
-        # 2. Per-tool policy (F-201)
+        # 1a. Lazy schema discovery for enabled external MCP servers before policy/guard checks
+        parsed_ext = _mcp_bridge.parse_external_tool_name(name)
+        if parsed_ext is not None and tr.ToolRegistry.get(name) is None:
+            await _mcp_bridge.ensure_server_discovered(parsed_ext[0])
+
+        # 2. Per-tool policy (F-201) — fail-closed for unrecognized/unregistered tools
         policy = security.effective_policy(name)
         if policy == "deny":
             security.audit_log("policy_denied", f"tool={name}")
             raise ToolError(f"ERROR: Tool '{name}' is blocked by security policy (deny).")
+
+        spec = tr.ToolRegistry.get(name)
+        if spec is None:
+            security.audit_log("policy_denied", f"tool={name} reason=unregistered")
+            raise ToolError(f"ERROR: Unknown or unregistered tool '{name}' is denied (fail-closed).")
 
         # 2a. Central platform capability check (M4)
         ok_cap, reason_cap = capabilities.is_tool_available(name)
@@ -171,32 +184,37 @@ class PolicyFastMCP(FastMCP):
             raise ToolError(reason_sc)
         arguments = args
 
-        # 3. Path allowlist / denylist + hard-protected secrets (F-202, F-209)
+        # 3 & 4. Path allowlist/denylist, secret protection, and command denylist (F-202, F-203, F-209)
         # Phase 0: Pass config_data to avoid multiple loads
         _cfg = cfg.load()
-        if name in ("read_file", "write_file", "write_template_file", "edit_file", "read_image", "list_directory", "delete_path"):
-            ok_p, reason_p = security.check_path_access(str(args.get("path", "")), tool_name=name, config_data=_cfg)
-            if not ok_p:
-                raise ToolError(reason_p)
-        elif name == "search_files":
-            ok_p, reason_p = security.check_path_access(str(args.get("root", ".")), tool_name=name, config_data=_cfg)
-            if not ok_p:
-                raise ToolError(reason_p)
-        elif name == "move_path":
-            for field in ("source", "destination"):
-                ok_p, reason_p = security.check_path_access(str(args.get(field, "")), tool_name=name, config_data=_cfg)
+        if spec.source == "external_mcp":
+            ok_ext, reason_ext = security.validate_external_tool_call(name, args, config_data=_cfg)
+            if not ok_ext:
+                raise ToolError(reason_ext)
+        else:
+            if name in ("read_file", "write_file", "write_template_file", "edit_file", "read_image", "list_directory", "delete_path"):
+                ok_p, reason_p = security.check_path_access(str(args.get("path", "")), tool_name=name, config_data=_cfg)
                 if not ok_p:
                     raise ToolError(reason_p)
-        elif name in ("git_status", "git_diff", "git_branch", "git_commit"):
-            ok_p, reason_p = security.check_path_access(str(args.get("repo_path", ".")), tool_name=name, config_data=_cfg)
-            if not ok_p:
-                raise ToolError(reason_p)
+            elif name == "search_files":
+                ok_p, reason_p = security.check_path_access(str(args.get("root", ".")), tool_name=name, config_data=_cfg)
+                if not ok_p:
+                    raise ToolError(reason_p)
+            elif name == "move_path":
+                for field in ("source", "destination"):
+                    ok_p, reason_p = security.check_path_access(str(args.get(field, "")), tool_name=name, config_data=_cfg)
+                    if not ok_p:
+                        raise ToolError(reason_p)
+            elif name in ("git_status", "git_diff", "git_branch", "git_commit"):
+                ok_p, reason_p = security.check_path_access(str(args.get("repo_path", ".")), tool_name=name, config_data=_cfg)
+                if not ok_p:
+                    raise ToolError(reason_p)
 
-        # 4. Command regex denylist (F-203)
-        if name in ("run_command", "start_job"):
-            ok_cmd, reason_cmd = security.check_command(str(args.get("command", "")))
-            if not ok_cmd:
-                raise ToolError(reason_cmd)
+            # 4. Command regex denylist (F-203)
+            if name in ("run_command", "start_job"):
+                ok_cmd, reason_cmd = security.check_command(str(args.get("command", "")))
+                if not ok_cmd:
+                    raise ToolError(reason_cmd)
 
         # 5. Approval workflow when policy == 'ask' (F-204) — Phase 0: 8s cap, pending ticket
         if policy == "ask":
@@ -219,7 +237,11 @@ class PolicyFastMCP(FastMCP):
                 raise ToolError(reason_apr)
 
         # 6. Pre-mutation undo snapshot (F-206)
-        if name in ("write_file", "write_template_file", "edit_file", "delete_path"):
+        if spec.source == "external_mcp":
+            await anyio.to_thread.run_sync(
+                security.snapshot_external_tool_for_undo, name, args
+            )
+        elif name in ("write_file", "write_template_file", "edit_file", "delete_path"):
             snap_action = "write_file" if name in ("edit_file", "write_template_file") else name
             await anyio.to_thread.run_sync(
                 security.snapshot_for_undo, snap_action, str(args.get("path", ""))
@@ -233,7 +255,9 @@ class PolicyFastMCP(FastMCP):
             )
 
         # 7. Forward external MCP tools (F-603)
-        if _mcp_bridge.parse_external_tool_name(name) is not None:
+        if spec.source == "external_mcp":
+            if _mcp_bridge.parse_external_tool_name(name) is None:
+                raise ToolError(f"ERROR: External MCP server for tool '{name}' is not enabled.")
             try:
                 result = await _mcp_bridge.call_external_tool(name, args)
                 return _shape_tool_result(name, result)
@@ -1386,6 +1410,7 @@ _tools_browser.register(mcp)
 _tools_git.register(mcp)
 _tools_obsidian.register(mcp)
 _tools_context.register(mcp)
+_tools_word_com.register(mcp)
 
 
 # --------------------------------------------------------------------------
@@ -1784,7 +1809,18 @@ def build_app(*, auth_mode_override: str | None = None) -> Starlette:
     routes = [*http_app.routes, *sse_app.routes, Route("/health", health, methods=["GET"])]
     if use_oauth:
         routes.extend(oauth_server.get_oauth_routes())
-    app = Starlette(routes=routes, lifespan=http_app.router.lifespan_context)
+
+    base_lifespan = http_app.router.lifespan_context
+
+    @asynccontextmanager
+    async def _app_lifespan(starlette_app: Starlette):
+        async with base_lifespan(starlette_app):
+            try:
+                yield
+            finally:
+                await _mcp_bridge.close_all_sessions()
+
+    app = Starlette(routes=routes, lifespan=_app_lifespan)
     if STATELESS_HTTP:
         app = StatelessGetGuardMiddleware(app, enabled=True)
     if use_oauth:

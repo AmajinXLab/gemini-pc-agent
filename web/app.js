@@ -611,14 +611,81 @@
     }
   }
 
+  function buildToolPolicyControl(t) {
+    const seg = document.createElement("div");
+    seg.className = "seg-ctrl";
+
+    for (const opt of ["allow", "ask", "deny"]) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `seg-btn ${opt}${t.policy === opt ? " active" : ""}`;
+      btn.textContent = opt;
+      btn.addEventListener("click", async () => {
+        if (t.policy === opt) return;
+        const prev = t.policy;
+        t.policy = opt;
+        seg.querySelectorAll(".seg-btn").forEach((sb, idx) => {
+          const p = ["allow", "ask", "deny"][idx];
+          sb.classList.toggle("active", p === opt);
+        });
+        const rr = await api("/api/tools/policy", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tool: t.name, policy: opt }),
+        });
+        if (rr.ok) {
+          t.override = opt;
+          showToast(`${t.name} -> ${opt} (hot-reload)`);
+          renderToolsTable();
+          renderExternalToolsTable();
+        } else {
+          t.policy = prev;
+          seg.querySelectorAll(".seg-btn").forEach((sb, idx) => {
+            const p = ["allow", "ask", "deny"][idx];
+            sb.classList.toggle("active", p === prev);
+          });
+          let errMsg = "Failed to update tool policy.";
+          try {
+            const dd = await rr.json();
+            if (dd && dd.error) errMsg = `Failed: ${dd.error}`;
+          } catch {}
+          showToast(errMsg);
+        }
+      });
+      seg.appendChild(btn);
+    }
+    return seg;
+  }
+
+  function formatExternalGuardSummary(t) {
+    const parts = [];
+    if (Array.isArray(t.path_args) && t.path_args.length) {
+      parts.push(`path:${t.path_args.join(",")}`);
+    }
+    if (Array.isArray(t.command_args) && t.command_args.length) {
+      parts.push(`cmd:${t.command_args.join(",")}`);
+    }
+    if (t.undo_kind) {
+      parts.push(`undo:${t.undo_kind}`);
+    }
+    return parts.join(" · ") || "scoped/fail-closed";
+  }
+
   function renderToolsTable() {
     const tbody = $("toolsBody");
+    if (!tbody) return;
     const qEl = $("toolsSearch");
     const q = (qEl ? qEl.value : "").trim().toLowerCase();
     const cat = state.selectedToolCat || "all";
     const list = (state.toolsList || []).filter((t) =>
       (cat === "all" || (t.category || "Other") === cat) &&
-      (!q || t.name.toLowerCase().includes(q) || (t.category || "").toLowerCase().includes(q))
+      (
+        !q ||
+        t.name.toLowerCase().includes(q) ||
+        (t.category || "").toLowerCase().includes(q) ||
+        (t.server_id || "").toLowerCase().includes(q) ||
+        (t.source || "").toLowerCase().includes(q)
+      )
     );
 
     tbody.innerHTML = "";
@@ -632,15 +699,28 @@
       const tdName = document.createElement("td");
       tdName.className = "mono";
       tdName.textContent = t.name;
+      if (t.description) {
+        tdName.title = t.description;
+      }
 
       const tdCat = document.createElement("td");
       tdCat.textContent = t.category;
 
       const tdType = document.createElement("td");
-      const b = document.createElement("span");
-      b.className = "badge " + (t.read_only ? "ok-bg" : "warn-bg");
-      b.textContent = t.read_only ? "Read-only" : "Destructive";
-      tdType.appendChild(b);
+      if (t.source === "external_mcp") {
+        const eb = document.createElement("span");
+        eb.className = "badge " + (t.risk_tier === "destructive" ? "err-bg" : "warn-bg");
+        eb.style.marginLeft = "0";
+        eb.textContent = t.risk_tier === "destructive" ? "External · Destructive" : "External MCP";
+        eb.title = formatExternalGuardSummary(t);
+        tdType.appendChild(eb);
+      } else {
+        const b = document.createElement("span");
+        b.className = "badge " + (t.read_only ? "ok-bg" : "warn-bg");
+        b.style.marginLeft = "0";
+        b.textContent = t.read_only ? "Read-only" : "Destructive";
+        tdType.appendChild(b);
+      }
       if (t.available === false) {
         const ub = document.createElement("span");
         ub.className = "badge muted";
@@ -654,43 +734,58 @@
       tdCalls.textContent = String(t.calls_7d ?? 0);
 
       const tdPol = document.createElement("td");
-      const seg = document.createElement("div");
-      seg.className = "seg-ctrl";
+      tdPol.appendChild(buildToolPolicyControl(t));
+      tr.append(tdName, tdCat, tdType, tdCalls, tdPol);
+      tbody.appendChild(tr);
+    }
+  }
 
-      for (const opt of ["allow", "ask", "deny"]) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = `seg-btn ${opt}${t.policy === opt ? " active" : ""}`;
-        btn.textContent = opt;
-        btn.addEventListener("click", async () => {
-          if (t.policy === opt) return;
-          const prev = t.policy;
-          t.policy = opt;
-          seg.querySelectorAll(".seg-btn").forEach((sb, idx) => {
-            const p = ["allow", "ask", "deny"][idx];
-            sb.classList.toggle("active", p === opt);
-          });
-          const rr = await api("/api/tools/policy", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ tool: t.name, policy: opt }),
-          });
-          if (rr.ok) {
-            showToast(`${t.name} -> ${opt} (hot-reload)`);
-          } else {
-            t.policy = prev;
-            seg.querySelectorAll(".seg-btn").forEach((sb, idx) => {
-              const p = ["allow", "ask", "deny"][idx];
-              sb.classList.toggle("active", p === prev);
-            });
-            showToast("Failed to update tool policy.");
-          }
-        });
-        seg.appendChild(btn);
+  function renderExternalToolsTable() {
+    const tbody = $("extToolsBody");
+    if (!tbody) return;
+    const qEl = $("extToolsSearch");
+    const q = (qEl ? qEl.value : "").trim().toLowerCase();
+    const list = (state.toolsList || []).filter((t) =>
+      t.source === "external_mcp" &&
+      (
+        !q ||
+        t.name.toLowerCase().includes(q) ||
+        (t.server_id || "").toLowerCase().includes(q) ||
+        (t.description || "").toLowerCase().includes(q)
+      )
+    );
+
+    tbody.innerHTML = "";
+    if (!list.length) {
+      tbody.innerHTML = `<tr><td colspan="5" class="muted">No enabled external MCP tools discovered yet. Enable a server above and click Refresh.</td></tr>`;
+      return;
+    }
+
+    for (const t of list) {
+      const tr = document.createElement("tr");
+      const tdName = document.createElement("td");
+      tdName.className = "mono";
+      tdName.textContent = t.name;
+      if (t.description) {
+        tdName.title = t.description;
       }
 
-      tdPol.appendChild(seg);
-      tr.append(tdName, tdCat, tdType, tdCalls, tdPol);
+      const tdSrv = document.createElement("td");
+      tdSrv.className = "mono";
+      tdSrv.textContent = t.server_id || "-";
+
+      const tdGuards = document.createElement("td");
+      tdGuards.className = "muted mono";
+      tdGuards.style.fontSize = "0.78rem";
+      tdGuards.textContent = formatExternalGuardSummary(t);
+
+      const tdCalls = document.createElement("td");
+      tdCalls.textContent = String(t.calls_7d ?? 0);
+
+      const tdPol = document.createElement("td");
+      tdPol.appendChild(buildToolPolicyControl(t));
+
+      tr.append(tdName, tdSrv, tdGuards, tdCalls, tdPol);
       tbody.appendChild(tr);
     }
   }
@@ -713,24 +808,30 @@
     } catch {}
   }
 
-  async function loadTools() {
-    const r = await api("/api/tools");
+  async function loadTools(forceRefresh = false) {
+    const url = forceRefresh ? "/api/tools?refresh=1" : "/api/tools";
+    const r = await api(url);
+    if (!r.ok) return;
     const data = await r.json();
     state.toolsList = data.tools || [];
     renderToolCatPills();
     renderToolsTable();
+    renderExternalToolsTable();
     await syncToolsDefaultPolicy();
   }
 
-  async function applyPreset(preset) {
+  async function applyPreset(preset, scope = "all") {
     const r = await api("/api/tools/policy", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ preset }),
+      body: JSON.stringify({ preset, scope }),
     });
     if (r.ok) {
-      showToast(`Preset '${preset}' applied (hot-reload).`);
+      const label = scope && scope !== "all" ? `${preset} (${scope})` : preset;
+      showToast(`Preset '${label}' applied (hot-reload).`);
       await loadTools();
+    } else {
+      showToast(`Failed to apply preset '${preset}'.`);
     }
   }
 
@@ -1444,7 +1545,7 @@
     }
   }
 
-  async function loadMcpExternal() {
+  async function loadMcpExternal(forceRefreshTools = false) {
     const r = await api("/api/mcp-servers");
     const data = await r.json();
     const tbody = $("mcpExtBody");
@@ -1452,6 +1553,7 @@
     const servers = data.servers || [];
     if (!servers.length) {
       tbody.innerHTML = `<tr><td colspan="5" class="muted">No external MCP servers configured yet. Add one above to bridge another app.</td></tr>`;
+      await loadTools(Boolean(forceRefreshTools));
       return;
     }
     for (const s of servers) {
@@ -1480,7 +1582,7 @@
       togBtn.textContent = s.enabled ? "Disable" : "Enable";
       togBtn.addEventListener("click", async () => {
         await api(`/api/mcp-servers/${encodeURIComponent(s.id)}/toggle`, { method: "POST" });
-        await loadMcpExternal();
+        await loadMcpExternal(true);
       });
       const testBtn = document.createElement("button");
       testBtn.className = "btn-mini";
@@ -1493,6 +1595,7 @@
         const rr = await api(`/api/mcp-servers/${encodeURIComponent(s.id)}/test`, { method: "POST" });
         const dd = await rr.json();
         pre.textContent = JSON.stringify(dd, null, 2);
+        await loadTools(false);
       });
       const delBtn = document.createElement("button");
       delBtn.className = "btn-mini";
@@ -1501,12 +1604,13 @@
       delBtn.addEventListener("click", async () => {
         if (!confirm(`Delete external MCP server '${s.name}'?`)) return;
         await api(`/api/mcp-servers/${encodeURIComponent(s.id)}`, { method: "DELETE" });
-        await loadMcpExternal();
+        await loadMcpExternal(true);
       });
       td5.append(togBtn, testBtn, delBtn);
       tr.append(td1, td2, td3, td4, td5);
       tbody.appendChild(tr);
     }
+    await loadTools(Boolean(forceRefreshTools));
   }
 
   // --- Tab routing & persistence ---
@@ -1729,7 +1833,7 @@
     btn.addEventListener("click", () => runControl(btn.dataset.ctrl))
   );
   document.querySelectorAll("[data-preset]").forEach((btn) =>
-    btn.addEventListener("click", () => applyPreset(btn.dataset.preset))
+    btn.addEventListener("click", () => applyPreset(btn.dataset.preset, btn.dataset.presetScope || "all"))
   );
   if ($("toolsDefaultPolicySelect")) {
     $("toolsDefaultPolicySelect").addEventListener("change", async () => {
@@ -1974,7 +2078,16 @@
   $("refreshJobsBtn").addEventListener("click", loadJobs);
   $("refreshCmdsBtn").addEventListener("click", loadRecentCommands);
   $("refreshTasksBtn").addEventListener("click", loadTasks);
-  $("refreshMcpExtBtn").addEventListener("click", loadMcpExternal);
+  $("refreshMcpExtBtn").addEventListener("click", () => loadMcpExternal(true));
+  if ($("refreshToolsBtn")) {
+    $("refreshToolsBtn").addEventListener("click", () => loadTools(true));
+  }
+  if ($("refreshExtToolsBtn")) {
+    $("refreshExtToolsBtn").addEventListener("click", () => loadTools(true));
+  }
+  if ($("extToolsSearch")) {
+    $("extToolsSearch").addEventListener("input", renderExternalToolsTable);
+  }
 
   $("mcpExtForm").addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -2000,7 +2113,7 @@
       $("extArgs").value = "";
       $("extUrl").value = "";
       showToast(`External MCP '${d.server.id}' saved (hot-reload).`);
-      await loadMcpExternal();
+      await loadMcpExternal(true);
     } else {
       showToast(`Failed to save MCP: ${d.error}`);
     }
