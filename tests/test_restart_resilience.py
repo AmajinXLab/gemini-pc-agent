@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -351,6 +353,170 @@ def test_r6_admin_and_readme(env: dict) -> None:
     )
 
 
+def test_r7_watchdog_lock_and_backoff(env: dict) -> None:
+    lock_p = env["runtime"] / "logs" / "watchdog.lock"
+    handle, holder = watchdog.acquire_watchdog_lock(lock_p)
+    check("R7: acquire_watchdog_lock acquires free lock", handle is not None and holder is None)
+    try:
+        probe_code = (
+            "import json, sys; from pathlib import Path; "
+            f"sys.path.insert(0, {str(ROOT)!r}); "
+            "import watchdog; "
+            f"h, p = watchdog.acquire_watchdog_lock(Path({str(lock_p)!r})); "
+            "print(json.dumps({'acquired': h is not None, 'holder': p})); "
+            "watchdog.release_watchdog_lock(h)"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", probe_code],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        data = json.loads((proc.stdout or "{}").strip().splitlines()[-1]) if proc.stdout.strip() else {}
+        check(
+            "R7: competing subprocess cannot acquire active watchdog lock and sees holder PID",
+            proc.returncode == 0 and data.get("acquired") is False and data.get("holder") == os.getpid(),
+            f"rc={proc.returncode} data={data} expected_pid={os.getpid()} stderr={proc.stderr.strip()}",
+        )
+    finally:
+        watchdog.release_watchdog_lock(handle)
+
+    handle2, holder2 = watchdog.acquire_watchdog_lock(lock_p)
+    check("R7: lock can be re-acquired cleanly after release", handle2 is not None and holder2 is None)
+    watchdog.release_watchdog_lock(handle2)
+
+    check("R7: compute_crash_backoff returns 0 for streak <= 1", watchdog.compute_crash_backoff(0) == 0.0 and watchdog.compute_crash_backoff(1) == 0.0)
+    b2 = watchdog.compute_crash_backoff(2)
+    b3 = watchdog.compute_crash_backoff(3)
+    b4 = watchdog.compute_crash_backoff(4)
+    b8 = watchdog.compute_crash_backoff(8)
+    check(
+        "R7: compute_crash_backoff scales exponentially and caps at 30s",
+        0.0 < b2 < b3 < b4 <= b8 <= 30.0 and b8 == 30.0,
+        f"b2={b2} b3={b3} b4={b4} b8={b8}",
+    )
+
+
+def test_r8_systemd_control_routing(env: dict) -> None:
+    pos_mod = admin.pos
+    check(
+        "R8: should_use_systemd_user_control True when in unit cgroup",
+        pos_mod.should_use_systemd_user_control(
+            "restart",
+            info={"available": True, "unit_exists": True, "loaded": True, "active": False, "in_unit_cgroup": True},
+        )[0]
+        is True,
+    )
+    check(
+        "R8: should_use_systemd_user_control True when unit active",
+        pos_mod.should_use_systemd_user_control(
+            "restart",
+            info={"available": True, "unit_exists": True, "loaded": True, "active": True, "in_unit_cgroup": False},
+        )[0]
+        is True,
+    )
+    check(
+        "R8: should_use_systemd_user_control False for manual/inactive session",
+        pos_mod.should_use_systemd_user_control(
+            "restart",
+            info={"available": True, "unit_exists": True, "loaded": True, "active": False, "in_unit_cgroup": False},
+        )[0]
+        is False,
+    )
+    check(
+        "R8: should_use_systemd_user_control False when systemd unavailable",
+        pos_mod.should_use_systemd_user_control(
+            "restart",
+            info={"available": False, "unit_exists": True, "loaded": False, "active": False, "in_unit_cgroup": True},
+        )[0]
+        is False,
+    )
+
+    adm_tok = env["fake_admin_token"]
+    client = TestClient(admin.build_app())
+    r_login = client.post("/api/login", json={"token": adm_tok})
+    csrf = r_login.json().get("csrf_token", "")
+    headers = {"X-CSRF-Token": csrf}
+
+    # Case 1: Systemd-owned -> dispatches run_linux_systemd_control, never Popen(start.sh)
+    sd_called: list[str] = []
+    sd_done = threading.Event()
+
+    def _fake_sd_run(action: str, *_a, **_kw):
+        sd_called.append(action)
+        sd_done.set()
+        return True, ""
+
+    with (
+        mock.patch.object(admin.pos, "IS_WINDOWS", False),
+        mock.patch.object(
+            admin.pos,
+            "linux_systemd_service_info",
+            return_value={"available": True, "unit_exists": True, "loaded": True, "active": True, "in_unit_cgroup": True},
+        ),
+        mock.patch.object(admin.pos, "run_linux_systemd_control", side_effect=_fake_sd_run),
+        mock.patch.object(admin.subprocess, "Popen") as popen_mock,
+    ):
+        r1 = client.post("/api/control/restart", headers=headers)
+        sd_done.wait(timeout=2.0)
+        check(
+            "R8: systemd-owned restart returns 200 systemd_user without spawning start.sh",
+            r1.status_code == 200 and r1.json().get("backend") == "systemd_user" and sd_called == ["restart"] and popen_mock.call_count == 0,
+            f"status={r1.status_code} body={r1.text} called={sd_called} popen={popen_mock.call_count}",
+        )
+
+    # Case 2: Inside systemd cgroup but user bus unavailable -> 503, never Popen(start.sh)
+    with (
+        mock.patch.object(admin.pos, "IS_WINDOWS", False),
+        mock.patch.object(
+            admin.pos,
+            "linux_systemd_service_info",
+            return_value={"available": False, "unit_exists": True, "loaded": False, "active": False, "in_unit_cgroup": True},
+        ),
+        mock.patch.object(admin.subprocess, "Popen") as popen_mock,
+    ):
+        r2 = client.post("/api/control/restart", headers=headers)
+        check(
+            "R8: systemd cgroup with unavailable bus returns 503 without spawning start.sh",
+            r2.status_code == 503 and r2.json().get("error") == "systemd_bus_unavailable" and popen_mock.call_count == 0,
+            f"status={r2.status_code} body={r2.text} popen={popen_mock.call_count}",
+        )
+
+    # Case 3: Non-systemd manual session -> falls back to start.sh
+    with (
+        mock.patch.object(admin.pos, "IS_WINDOWS", False),
+        mock.patch.object(
+            admin.pos,
+            "linux_systemd_service_info",
+            return_value={"available": True, "unit_exists": True, "loaded": True, "active": False, "in_unit_cgroup": False},
+        ),
+        mock.patch.object(admin.subprocess, "Popen") as popen_mock,
+    ):
+        r3 = client.post("/api/control/restart", headers=headers)
+        check(
+            "R8: manual non-systemd session delegates restart to start.sh",
+            r3.status_code == 200 and popen_mock.call_count == 1,
+            f"status={r3.status_code} body={r3.text} popen={popen_mock.call_count}",
+        )
+
+    sh_text = (ROOT / "start.sh").read_text(encoding="utf-8")
+    check(
+        "R8: start.sh coordinates with systemd --user",
+        "stop_systemd_service_if_active" in sh_text and "systemctl --user" in sh_text,
+    )
+
+
+def test_r9_dashboard_restart_mcp_ui() -> None:
+    html_text = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    check(
+        "R9: web/index.html exposes Restart MCP control button",
+        'data-ctrl="restart_mcp"' in html_text and 'data-i18n="btn_restart_mcp"' in html_text,
+    )
+    i18n_text = (ROOT / "web" / "i18n.js").read_text(encoding="utf-8")
+    cnt = i18n_text.count("btn_restart_mcp:")
+    check("R9: web/i18n.js defines btn_restart_mcp in all 5 locales", cnt >= 5, f"count={cnt}")
+
+
 def main() -> int:
     prod_before = snapshot_production_state(ROOT)
     try:
@@ -360,6 +526,9 @@ def main() -> int:
             test_r4_scripts_invariants()
             test_r5_watchdog_health()
             test_r6_admin_and_readme(env)
+            test_r7_watchdog_lock_and_backoff(env)
+            test_r8_systemd_control_routing(env)
+            test_r9_dashboard_restart_mcp_ui()
     finally:
         clean, diffs = verify_zero_production_delta(ROOT, prod_before)
         check("R0: zero production delta after test suite", clean, ", ".join(diffs))

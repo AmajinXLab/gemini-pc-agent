@@ -288,7 +288,8 @@
               </span>
             </label>
             <button type="button" class="ctrl-pill" data-ctrl="start"><span class="c-dot ok"></span><span data-i18n="btn_start">Start</span></button>
-            <button type="button" class="ctrl-pill" data-ctrl="restart"><span class="c-dot warn"></span><span data-i18n="btn_restart">Restart</span></button>
+            <button type="button" class="ctrl-pill" data-ctrl="restart_mcp" title="Gracefully restart only the MCP server (keeps Dashboard &amp; tunnel alive)"><span class="c-dot ok"></span><span data-i18n="btn_restart_mcp">Restart MCP</span></button>
+            <button type="button" class="ctrl-pill" data-ctrl="restart" title="Full restart (Watchdog, MCP Server, and Dashboard)"><span class="c-dot warn"></span><span data-i18n="btn_restart">Restart</span></button>
             <button type="button" class="ctrl-pill" data-ctrl="stop"><span class="c-dot muted"></span><span data-i18n="btn_stop">Stop</span></button>
             <button type="button" class="ctrl-pill" id="refreshDashBtn">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>

@@ -49,10 +49,12 @@ LOGS.mkdir(parents=True, exist_ok=True)
 LOG_FILE = LOGS / "watchdog.log"
 HEARTBEAT = LOGS / "heartbeat.json"
 STATE = LOGS / "watchdog-state.json"
+LOCK_FILE = LOGS / "watchdog.lock"
 RUNTIME = LOGS / "runtime.json"
 
 DEFAULT_PORT = 8767
 RESTART_DELAY = 5
+FAST_CRASH_WINDOW_SEC = 15.0
 HEARTBEAT_INTERVAL = 30
 SERVER_STARTUP_GRACE_SEC = 20.0
 HEALTH_FAIL_RESTART_THRESHOLD = 6
@@ -996,214 +998,386 @@ def write_heartbeat(server, tunnel, mode: str, port: int, admin=None, admin_port
         pass
 
 
+def _parse_lock_pid(raw: str) -> int | None:
+    m = re.search(r"\d+", raw or "")
+    if not m:
+        return None
+    try:
+        pid = int(m.group(0))
+        return pid if pid > 0 else None
+    except ValueError:
+        return None
+
+
+def acquire_watchdog_lock(lock_path: Path | None = None) -> tuple[Any | None, int | None]:
+    """Acquire an exclusive non-blocking OS lock to prevent dual-watchdog conflicts.
+
+    Returns ``(lock_handle, None)`` on success, or ``(None, holder_pid)`` if another
+    watchdog process already holds the lock.
+    """
+    target = Path(lock_path) if lock_path is not None else LOCK_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not pos.IS_WINDOWS:
+        import fcntl
+
+        fd = os.open(str(target), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+        fh = os.fdopen(fd, "r+", encoding="utf-8")
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            holder_pid = None
+            try:
+                fh.seek(0)
+                holder_pid = _parse_lock_pid(fh.read())
+            except OSError:
+                pass
+            try:
+                fh.close()
+            except OSError:
+                pass
+            return None, holder_pid
+
+        try:
+            fh.seek(0)
+            fh.truncate(0)
+            fh.write(f" {os.getpid()}\n")
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        except OSError:
+            pass
+        return fh, None
+
+    import msvcrt
+
+    fd = os.open(str(target), os.O_RDWR | os.O_CREAT)
+    fh = os.fdopen(fd, "r+b", buffering=0)
+    try:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        holder_pid = None
+        try:
+            # Byte 0 is locked by the owner; read PID starting at offset 1.
+            fh.seek(1)
+            holder_pid = _parse_lock_pid(fh.read(64).decode("ascii", errors="ignore"))
+        except OSError:
+            pass
+        try:
+            fh.close()
+        except OSError:
+            pass
+        return None, holder_pid
+
+    try:
+        fh.seek(0)
+        payload = f" {os.getpid()}".ljust(20).encode("ascii") + b"\n"
+        fh.write(payload)
+        fh.flush()
+    except OSError:
+        pass
+    return fh, None
+
+
+def release_watchdog_lock(lock_handle: Any) -> None:
+    """Release and close the OS watchdog lock without unlinking the lock file."""
+    if lock_handle is None:
+        return
+    try:
+        if not pos.IS_WINDOWS:
+            import fcntl
+
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+        else:
+            import msvcrt
+
+            lock_handle.seek(0)
+            msvcrt.locking(lock_handle.fileno(), msvcrt.LK_UNLCK, 1)
+    except Exception:
+        pass
+    try:
+        lock_handle.close()
+    except Exception:
+        pass
+
+
+def compute_crash_backoff(
+    fast_crash_streak: int,
+    base_delay: float = float(RESTART_DELAY),
+    max_delay: float = 30.0,
+) -> float:
+    """Compute bounded exponential backoff for repeated rapid child crashes."""
+    if fast_crash_streak <= 1:
+        return 0.0
+    return min(float(max_delay), float(base_delay) * (2 ** min(fast_crash_streak - 2, 4)))
+
+
+def _interruptible_sleep(seconds: float) -> None:
+    deadline = time.monotonic() + max(0.0, float(seconds))
+    while not _STOP_REQUESTED:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            return
+        time.sleep(min(0.5, rem))
+
+
 def main() -> int:
     global PORT
 
     ignore_console_signals()
 
-    runtime = read_runtime()
-    mode = str(runtime.get("mode") or "tailscale").strip().lower()
-    expose = str(runtime.get("expose") or "public").strip().lower()
-    target = runtime.get("target")
-    token = load_mcp_token()
-    admin_enabled = bool(runtime.get("admin_enabled", True))
-    try:
-        admin_port = int(runtime.get("admin_port") or 8768)
-    except (TypeError, ValueError):
-        admin_port = 8768
-
-    try:
-        PORT = int(runtime.get("port") or DEFAULT_PORT)
-    except (TypeError, ValueError):
-        PORT = DEFAULT_PORT
-
-    # `target` is the port the tunnel should forward to.
-    if target is None:
-        target = PORT
-    else:
-        try:
-            target = int(target)
-        except (TypeError, ValueError):
-            target = PORT
-
-    try:
-        https_port = tsm.validate_https_port(runtime.get("https_port", 443))
-    except ValueError:
-        https_port = 443
-    force_overwrite = bool(runtime.get("force_overwrite", False))
-
-    if admin_port == PORT or admin_port == target:
-        log(f"refusing admin start: admin_port ({admin_port}) collides with MCP/tunnel port")
-        admin_enabled = False
-
-    if token:
-        os.environ["GEMINI_AGENT_TOKEN"] = token
-
-    log(
-        f"watchdog starting (mode={mode}, target={target}, port={PORT}, "
-        f"https_port={https_port}, force_overwrite={force_overwrite}, "
-        f"admin={'127.0.0.1:' + str(admin_port) if admin_enabled else 'off'}, "
-        f"token={'yes' if token else 'no'})"
-    )
-    write_state(
-        watchdog_pid=os.getpid(),
-        mode=mode,
-        target=target,
-        port=PORT,
-        https_port=https_port,
-        admin_port=admin_port if admin_enabled else None,
-        started_at=datetime.now().isoformat(timespec="seconds"),
-    )
+    lock_handle, holder_pid = acquire_watchdog_lock()
+    if lock_handle is None:
+        log(f"another watchdog instance is already running (pid={holder_pid or 'unknown'}) - exiting cleanly")
+        return 0
 
     server: subprocess.Popen | None = None
     admin: subprocess.Popen | None = None
     tunnel: subprocess.Popen | None = None
-    server_started_at = 0.0
-    server_unhealthy_streak = 0
-    last_beat = 0.0
-    last_maint = 0.0
-    last_sched = 0.0
-    ts_retry_after = 0.0
-    last_config_mtime = _config_mtime()
 
-    while not _STOP_REQUESTED:
+    try:
+        runtime = read_runtime()
+        mode = str(runtime.get("mode") or "tailscale").strip().lower()
+        expose = str(runtime.get("expose") or "public").strip().lower()
+        target = runtime.get("target")
+        token = load_mcp_token()
+        admin_enabled = bool(runtime.get("admin_enabled", True))
         try:
-            # --- Hot-reload tunnel settings if config.json changed ---
-            last_config_mtime, tun_cfg, tun_changed = reload_tunnel_config_if_changed(
-                last_config_mtime,
-                {
-                    "expose": expose,
-                    "https_port": https_port,
-                    "target": target,
-                    "force_overwrite": force_overwrite,
-                },
-            )
-            if tun_changed:
-                old_expose = expose
-                expose = tun_cfg["expose"]
-                https_port = tun_cfg["https_port"]
-                target = tun_cfg["target"]
-                force_overwrite = tun_cfg["force_overwrite"]
-                ts_retry_after = 0.0
-                log(
-                    f"reloaded tunnel config from config.json "
-                    f"(expose={old_expose}->{expose}, https_port={https_port}, "
-                    f"target={target}, force_overwrite={force_overwrite})"
+            admin_port = int(runtime.get("admin_port") or 8768)
+        except (TypeError, ValueError):
+            admin_port = 8768
+
+        try:
+            PORT = int(runtime.get("port") or DEFAULT_PORT)
+        except (TypeError, ValueError):
+            PORT = DEFAULT_PORT
+
+        # `target` is the port the tunnel should forward to.
+        if target is None:
+            target = PORT
+        else:
+            try:
+                target = int(target)
+            except (TypeError, ValueError):
+                target = PORT
+
+        try:
+            https_port = tsm.validate_https_port(runtime.get("https_port", 443))
+        except ValueError:
+            https_port = 443
+        force_overwrite = bool(runtime.get("force_overwrite", False))
+
+        if admin_port == PORT or admin_port == target:
+            log(f"refusing admin start: admin_port ({admin_port}) collides with MCP/tunnel port")
+            admin_enabled = False
+
+        if token:
+            os.environ["GEMINI_AGENT_TOKEN"] = token
+
+        log(
+            f"watchdog starting (mode={mode}, target={target}, port={PORT}, "
+            f"https_port={https_port}, force_overwrite={force_overwrite}, "
+            f"admin={'127.0.0.1:' + str(admin_port) if admin_enabled else 'off'}, "
+            f"token={'yes' if token else 'no'})"
+        )
+        write_state(
+            watchdog_pid=os.getpid(),
+            mode=mode,
+            target=target,
+            port=PORT,
+            https_port=https_port,
+            admin_port=admin_port if admin_enabled else None,
+            started_at=datetime.now().isoformat(timespec="seconds"),
+        )
+
+        server_started_at = 0.0
+        admin_started_at = 0.0
+        server_fast_crash_streak = 0
+        admin_fast_crash_streak = 0
+        server_unhealthy_streak = 0
+        last_beat = 0.0
+        last_maint = 0.0
+        last_sched = 0.0
+        ts_retry_after = 0.0
+        last_config_mtime = _config_mtime()
+
+        while not _STOP_REQUESTED:
+            try:
+                # --- Hot-reload tunnel settings if config.json changed ---
+                last_config_mtime, tun_cfg, tun_changed = reload_tunnel_config_if_changed(
+                    last_config_mtime,
+                    {
+                        "expose": expose,
+                        "https_port": https_port,
+                        "target": target,
+                        "force_overwrite": force_overwrite,
+                    },
                 )
-                write_state(target=target, https_port=https_port)
+                if tun_changed:
+                    old_expose = expose
+                    expose = tun_cfg["expose"]
+                    https_port = tun_cfg["https_port"]
+                    target = tun_cfg["target"]
+                    force_overwrite = tun_cfg["force_overwrite"]
+                    ts_retry_after = 0.0
+                    log(
+                        f"reloaded tunnel config from config.json "
+                        f"(expose={old_expose}->{expose}, https_port={https_port}, "
+                        f"target={target}, force_overwrite={force_overwrite})"
+                    )
+                    write_state(target=target, https_port=https_port)
 
-            # --- MCP server ---
-            if server is None or server.poll() is not None:
-                if server is not None:
-                    log(f"MCP server exited (code {server.returncode}) - restarting")
-                token = load_mcp_token()
-                if token:
-                    os.environ["GEMINI_AGENT_TOKEN"] = token
-                else:
-                    os.environ.pop("GEMINI_AGENT_TOKEN", None)
-                server = spawn_server(PORT, token)
-                server_started_at = time.monotonic()
-                server_unhealthy_streak = 0
-                write_state(server_pid=server.pid)
-                time.sleep(2)
-
-            # --- Admin dashboard (localhost only) ---
-            if admin_enabled and (admin is None or admin.poll() is not None):
-                if admin is not None:
-                    log(f"admin dashboard exited (code {admin.returncode}) - restarting")
-                admin = spawn_admin(admin_port)
-                write_state(admin_pid=admin.pid)
-                time.sleep(1)
-
-            tcp_open = port_alive(PORT)
-            healthy = tcp_open and http_health_alive(PORT)
-            server_unhealthy_streak, should_restart_wedged, _reason = evaluate_server_health(
-                healthy,
-                started_at=server_started_at,
-                now=time.monotonic(),
-                unhealthy_streak=server_unhealthy_streak,
-            )
-            if should_restart_wedged and server is not None:
-                log(
-                    f"MCP server PID {server.pid} failed {server_unhealthy_streak} "
-                    "consecutive /health checks - restarting wedged server"
-                )
-                graceful_stop_process(server.pid)
-                token = load_mcp_token()
-                if token:
-                    os.environ["GEMINI_AGENT_TOKEN"] = token
-                else:
-                    os.environ.pop("GEMINI_AGENT_TOKEN", None)
-                server = spawn_server(PORT, token)
-                server_started_at = time.monotonic()
-                server_unhealthy_streak = 0
-                write_state(server_pid=server.pid)
-                time.sleep(2)
-                tcp_open = port_alive(PORT)
-
-            if not tcp_open:
-                log("port not accepting connections yet - waiting")
-            else:
-                # --- tunnel ---
-                if mode == "tailscale":
-                    if tailscale_funnel_configured(expose, https_port=https_port, target_port=target):
-                        ts_retry_after = 0.0
-                    elif time.monotonic() >= ts_retry_after:
-                        log(f"tailscale {expose} mapping missing on --https={https_port} - checking safety before apply")
-                        spawn_tunnel(
-                            mode,
-                            target,
-                            PORT,
-                            expose=expose,
-                            https_port=https_port,
-                            force_overwrite=force_overwrite,
-                        )
-                        if _LAST_TUNNEL_RESULT and not _LAST_TUNNEL_RESULT.get("ok"):
-                            ts_retry_after = time.monotonic() + 60.0
+                # --- MCP server ---
+                if server is None or server.poll() is not None:
+                    if server is not None:
+                        uptime_s = time.monotonic() - server_started_at
+                        if server.returncode not in (0, None) and uptime_s < FAST_CRASH_WINDOW_SEC:
+                            server_fast_crash_streak += 1
                         else:
-                            time.sleep(4)
-                elif mode == "cloudflare":
-                    if tunnel is None or tunnel.poll() is not None:
-                        if tunnel is not None:
+                            server_fast_crash_streak = 0
+                        delay_s = compute_crash_backoff(server_fast_crash_streak)
+                        if delay_s > 0:
                             log(
-                                f"cloudflared exited (code {tunnel.returncode}) "
-                                "- restarting"
+                                f"MCP server exited (code {server.returncode}) after {uptime_s:.1f}s "
+                                f"- backing off {delay_s:.0f}s (streak={server_fast_crash_streak})"
                             )
-                        tunnel = spawn_tunnel(mode, target, PORT)
-                        if tunnel is not None:
-                            write_state(tunnel_pid=tunnel.pid)
-                        time.sleep(3)
+                            _interruptible_sleep(delay_s)
+                            if _STOP_REQUESTED:
+                                break
+                        else:
+                            log(f"MCP server exited (code {server.returncode}) - restarting")
+                    token = load_mcp_token()
+                    if token:
+                        os.environ["GEMINI_AGENT_TOKEN"] = token
                     else:
-                        _auth_m = str(cfg.get("auth.mode", "oauth") or "oauth").strip().lower()
-                        sync_cloudflare_public_url(LOGS, BASE, token=token, auth_mode=_auth_m)
+                        os.environ.pop("GEMINI_AGENT_TOKEN", None)
+                    server = spawn_server(PORT, token)
+                    server_started_at = time.monotonic()
+                    server_unhealthy_streak = 0
+                    write_state(server_pid=server.pid)
+                    time.sleep(2)
 
-            # --- heartbeat, maintenance & local scheduler ---
-            now = time.time()
-            if now - last_beat >= HEARTBEAT_INTERVAL:
-                last_beat = now
-                write_heartbeat(server, tunnel, mode, PORT, admin=admin, admin_port=admin_port if admin_enabled else None)
-            if now - last_maint >= 300:
-                last_maint = now
-                run_maintenance()
-            if now - last_sched >= 30:
-                last_sched = now
-                run_due_scheduled_tasks()
+                # --- Admin dashboard (localhost only) ---
+                if admin_enabled and (admin is None or admin.poll() is not None):
+                    if admin is not None:
+                        uptime_a = time.monotonic() - admin_started_at
+                        if admin.returncode not in (0, None) and uptime_a < FAST_CRASH_WINDOW_SEC:
+                            admin_fast_crash_streak += 1
+                        else:
+                            admin_fast_crash_streak = 0
+                        delay_a = compute_crash_backoff(admin_fast_crash_streak)
+                        if delay_a > 0:
+                            log(
+                                f"admin dashboard exited (code {admin.returncode}) after {uptime_a:.1f}s "
+                                f"- backing off {delay_a:.0f}s (streak={admin_fast_crash_streak})"
+                            )
+                            _interruptible_sleep(delay_a)
+                            if _STOP_REQUESTED:
+                                break
+                        else:
+                            log(f"admin dashboard exited (code {admin.returncode}) - restarting")
+                    admin = spawn_admin(admin_port)
+                    admin_started_at = time.monotonic()
+                    write_state(admin_pid=admin.pid)
+                    time.sleep(1)
 
-            time.sleep(5)
+                tcp_open = port_alive(PORT)
+                healthy = tcp_open and http_health_alive(PORT)
+                server_unhealthy_streak, should_restart_wedged, _reason = evaluate_server_health(
+                    healthy,
+                    started_at=server_started_at,
+                    now=time.monotonic(),
+                    unhealthy_streak=server_unhealthy_streak,
+                )
+                if should_restart_wedged and server is not None:
+                    log(
+                        f"MCP server PID {server.pid} failed {server_unhealthy_streak} "
+                        "consecutive /health checks - restarting wedged server"
+                    )
+                    graceful_stop_process(server.pid)
+                    token = load_mcp_token()
+                    if token:
+                        os.environ["GEMINI_AGENT_TOKEN"] = token
+                    else:
+                        os.environ.pop("GEMINI_AGENT_TOKEN", None)
+                    server = spawn_server(PORT, token)
+                    server_started_at = time.monotonic()
+                    server_unhealthy_streak = 0
+                    write_state(server_pid=server.pid)
+                    time.sleep(2)
+                    tcp_open = port_alive(PORT)
 
-        except KeyboardInterrupt:
-            log("watchdog interrupted - exiting")
-            break
-        except Exception as exc:  # pragma: no cover
-            log(f"watchdog error: {exc}")
-            time.sleep(RESTART_DELAY)
+                if not tcp_open:
+                    log("port not accepting connections yet - waiting")
+                else:
+                    # --- tunnel ---
+                    if mode == "tailscale":
+                        if tailscale_funnel_configured(expose, https_port=https_port, target_port=target):
+                            ts_retry_after = 0.0
+                        elif time.monotonic() >= ts_retry_after:
+                            log(f"tailscale {expose} mapping missing on --https={https_port} - checking safety before apply")
+                            spawn_tunnel(
+                                mode,
+                                target,
+                                PORT,
+                                expose=expose,
+                                https_port=https_port,
+                                force_overwrite=force_overwrite,
+                            )
+                            if _LAST_TUNNEL_RESULT and not _LAST_TUNNEL_RESULT.get("ok"):
+                                ts_retry_after = time.monotonic() + 60.0
+                            else:
+                                time.sleep(4)
+                    elif mode == "cloudflare":
+                        if tunnel is None or tunnel.poll() is not None:
+                            if tunnel is not None:
+                                log(
+                                    f"cloudflared exited (code {tunnel.returncode}) "
+                                    "- restarting"
+                                )
+                            tunnel = spawn_tunnel(mode, target, PORT)
+                            if tunnel is not None:
+                                write_state(tunnel_pid=tunnel.pid)
+                            time.sleep(3)
+                        else:
+                            _auth_m = str(cfg.get("auth.mode", "oauth") or "oauth").strip().lower()
+                            sync_cloudflare_public_url(LOGS, BASE, token=token, auth_mode=_auth_m)
 
-    if _STOP_REQUESTED:
-        log("watchdog received stop signal - terminating children")
-        for child in (server, admin, tunnel):
-            if child is not None and child.poll() is None:
-                pos.terminate_pid(child.pid, force=False)
-    return 0
+                # --- heartbeat, maintenance & local scheduler ---
+                now = time.time()
+                if now - last_beat >= HEARTBEAT_INTERVAL:
+                    last_beat = now
+                    write_heartbeat(server, tunnel, mode, PORT, admin=admin, admin_port=admin_port if admin_enabled else None)
+                if now - last_maint >= 300:
+                    last_maint = now
+                    run_maintenance()
+                if now - last_sched >= 30:
+                    last_sched = now
+                    run_due_scheduled_tasks()
+
+                time.sleep(5)
+
+            except KeyboardInterrupt:
+                log("watchdog interrupted - exiting")
+                break
+            except Exception as exc:  # pragma: no cover
+                log(f"watchdog error: {exc}")
+                time.sleep(RESTART_DELAY)
+
+        if _STOP_REQUESTED:
+            log("watchdog received stop signal - terminating children")
+            for child in (server, admin, tunnel):
+                if child is not None and child.poll() is None:
+                    pos.terminate_pid(child.pid, force=False)
+        return 0
+    finally:
+        release_watchdog_lock(lock_handle)
 
 
 if __name__ == "__main__":

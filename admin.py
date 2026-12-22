@@ -2071,6 +2071,48 @@ async def api_control(request: Request) -> JSONResponse:
         return JSONResponse({"ok": True, "action": action, "message": f"Triggered {action} via start.ps1..."})
 
     sh_script = str(BASE_DIR / "start.sh")
+    sd_info = pos.linux_systemd_service_info()
+    use_sd, _sd_reason = pos.should_use_systemd_user_control(action, info=sd_info)
+    if sd_info.get("in_unit_cgroup") and not sd_info.get("available"):
+        _audit("admin_control_failed", f"action={action} reason=systemd_bus_unavailable")
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "systemd_bus_unavailable",
+                "action": action,
+                "message": (
+                    f"Service runs under systemd --user ({pos.LINUX_SYSTEMD_SERVICE}), "
+                    "but the user systemd bus is unavailable. Use 'Restart MCP' or run "
+                    f"'systemctl --user {action} {pos.LINUX_SYSTEMD_SERVICE}' from a user shell."
+                ),
+            },
+            status_code=503,
+        )
+    if use_sd:
+        def _dispatch_systemd_control() -> None:
+            time.sleep(0.15)
+            ok_sd, msg_sd = pos.run_linux_systemd_control(action)
+            if not ok_sd:
+                print(
+                    f"[admin] systemd control '{action}' failed: {msg_sd}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+        threading.Thread(
+            target=_dispatch_systemd_control,
+            name=f"systemd-control-{action}",
+            daemon=True,
+        ).start()
+        return JSONResponse(
+            {
+                "ok": True,
+                "action": action,
+                "backend": "systemd_user",
+                "message": f"Triggered {action} via systemd --user ({pos.LINUX_SYSTEMD_SERVICE})...",
+            }
+        )
+
     if action == "stop":
         subprocess.Popen(["/bin/bash", sh_script, "--stop"], cwd=str(BASE_DIR), **popen_kw)
         return JSONResponse({"ok": True, "action": "stop", "message": "Stopping agent & dashboard..."})

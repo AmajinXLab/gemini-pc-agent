@@ -222,6 +222,7 @@ def isolated_agent_sandbox(prefix: str = ".gpa_legacy_iso_"):
             stack.enter_context(mock.patch.object(watchdog, "LOG_FILE", runtime_dir / "logs" / "watchdog.log"))
             stack.enter_context(mock.patch.object(watchdog, "HEARTBEAT", runtime_dir / "logs" / "heartbeat.json"))
             stack.enter_context(mock.patch.object(watchdog, "STATE", runtime_dir / "logs" / "watchdog-state.json"))
+            stack.enter_context(mock.patch.object(watchdog, "LOCK_FILE", runtime_dir / "logs" / "watchdog.lock"))
             stack.enter_context(mock.patch.object(watchdog, "_TASK_HMAC_KEY_FILE", runtime_dir / "logs" / "task-integrity.key"))
 
             stack.enter_context(mock.patch.object(process_supervisor, "get_supervisor", return_value=sup))

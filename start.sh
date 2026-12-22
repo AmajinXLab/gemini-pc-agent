@@ -22,27 +22,33 @@ ADMIN_ENABLED=""
 ACTION="start"
 DOCTOR_JSON=0
 BUNDLE_OUTPUT=""
+HAS_CLI_OVERRIDES=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --mode|-m)
       MODE="${2:-}"
+      HAS_CLI_OVERRIDES=1
       shift 2
       ;;
     --expose|-e)
       EXPOSE="${2:-}"
+      HAS_CLI_OVERRIDES=1
       shift 2
       ;;
     --port|-p)
       PORT="${2:-}"
+      HAS_CLI_OVERRIDES=1
       shift 2
       ;;
     --https-port)
       HTTPS_PORT="${2:-}"
+      HAS_CLI_OVERRIDES=1
       shift 2
       ;;
     --admin-port)
       ADMIN_PORT="${2:-}"
+      HAS_CLI_OVERRIDES=1
       shift 2
       ;;
     --status)
@@ -144,7 +150,51 @@ case "$HTTPS_PORT" in
     ;;
 esac
 
+SYSTEMD_UNIT="gemini-pc-agent.service"
+
+_systemctl_user() {
+  local xdg="${XDG_RUNTIME_DIR:-}"
+  if [[ -z "$xdg" && -d "/run/user/$(id -u)" ]]; then
+    xdg="/run/user/$(id -u)"
+  fi
+  local dbus="${DBUS_SESSION_BUS_ADDRESS:-}"
+  if [[ -z "$dbus" && -n "$xdg" && -S "$xdg/bus" ]]; then
+    dbus="unix:path=$xdg/bus"
+  fi
+  if [[ -n "$xdg" && -n "$dbus" ]]; then
+    XDG_RUNTIME_DIR="$xdg" DBUS_SESSION_BUS_ADDRESS="$dbus" systemctl --user "$@"
+  elif [[ -n "$xdg" ]]; then
+    XDG_RUNTIME_DIR="$xdg" systemctl --user "$@"
+  else
+    systemctl --user "$@"
+  fi
+}
+
+systemd_user_available() {
+  command -v systemctl >/dev/null 2>&1 && _systemctl_user show-environment >/dev/null 2>&1
+}
+
+systemd_service_active() {
+  systemd_user_available && _systemctl_user is-active --quiet "$SYSTEMD_UNIT" 2>/dev/null
+}
+
+systemd_service_loaded() {
+  if ! systemd_user_available; then
+    return 1
+  fi
+  local state
+  state="$(_systemctl_user show "$SYSTEMD_UNIT" -p LoadState --value 2>/dev/null || true)"
+  [[ "$state" == "loaded" ]]
+}
+
+stop_systemd_service_if_active() {
+  if systemd_service_active; then
+    _systemctl_user stop "$SYSTEMD_UNIT" >/dev/null 2>&1 || true
+  fi
+}
+
 stop_processes() {
+  stop_systemd_service_if_active
   # Stop matching processes scoped to this project directory without touching Tailscale
   local pids=()
   while IFS= read -r line; do
@@ -331,6 +381,10 @@ if [[ "$MODE" == "tailscale" ]] && command -v tailscale >/dev/null 2>&1; then
 fi
 
 mkdir -p "$ROOT/logs"
+USE_SYSTEMD_START=0
+if [[ "$HAS_CLI_OVERRIDES" -eq 0 && -f "$HOME/.config/systemd/user/$SYSTEMD_UNIT" ]] && systemd_service_loaded; then
+  USE_SYSTEMD_START=1
+fi
 stop_processes
 
 TOKEN=""
@@ -376,8 +430,22 @@ if [[ "$MODE" == "cloudflare" ]]; then
   : > "$ROOT/logs/tunnel.err.log"
 fi
 
-nohup "$VENV_PY" "$ROOT/watchdog.py" >> "$ROOT/logs/watchdog.out.log" 2>> "$ROOT/logs/watchdog.err.log" < /dev/null &
-WD_PID=$!
+WD_PID=""
+if [[ "$USE_SYSTEMD_START" -eq 1 ]]; then
+  if _systemctl_user start "$SYSTEMD_UNIT" >/dev/null 2>&1; then
+    for _ in $(seq 1 15); do
+      WD_PID="$(_systemctl_user show "$SYSTEMD_UNIT" -p MainPID --value 2>/dev/null || echo 0)"
+      if [[ -n "$WD_PID" && "$WD_PID" != "0" ]]; then
+        break
+      fi
+      sleep 0.2
+    done
+  fi
+fi
+if [[ -z "$WD_PID" || "$WD_PID" == "0" ]]; then
+  nohup "$VENV_PY" "$ROOT/watchdog.py" >> "$ROOT/logs/watchdog.out.log" 2>> "$ROOT/logs/watchdog.err.log" < /dev/null &
+  WD_PID=$!
+fi
 
 # Wait for MCP /health (up to 15s)
 MCP_READY=0

@@ -1276,12 +1276,35 @@ def _windows_autostart_path() -> Path:
     return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Gemini PC Agent.lnk"
 
 
+LINUX_SYSTEMD_SERVICE = "gemini-pc-agent.service"
+
+
+def _linux_systemd_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return an environment mapping with XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS fallbacks for systemd --user."""
+    out = dict(os.environ if env is None else env)
+    if IS_WINDOWS:
+        return out
+    xdg = str(out.get("XDG_RUNTIME_DIR") or "").strip()
+    if not xdg and hasattr(os, "getuid"):
+        cand = f"/run/user/{os.getuid()}"
+        if os.path.isdir(cand):
+            xdg = cand
+            out["XDG_RUNTIME_DIR"] = xdg
+    dbus = str(out.get("DBUS_SESSION_BUS_ADDRESS") or "").strip()
+    if not dbus and xdg:
+        bus_path = Path(xdg) / "bus"
+        if bus_path.exists():
+            out["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus_path}"
+    return out
+
+
 def _linux_has_systemd_user() -> bool:
     if not shutil.which("systemctl"):
         return False
     try:
         proc = subprocess.run(
             ["systemctl", "--user", "show-environment"],
+            env=_linux_systemd_env(),
             capture_output=True,
             text=True,
             timeout=5,
@@ -1289,6 +1312,119 @@ def _linux_has_systemd_user() -> bool:
         return proc.returncode == 0
     except Exception:
         return False
+
+
+def linux_systemd_service_info(unit_name: str = LINUX_SYSTEMD_SERVICE) -> dict[str, Any]:
+    """Inspect whether the Linux user-systemd unit is installed, active, or owns the current process cgroup."""
+    info: dict[str, Any] = {
+        "available": False,
+        "unit_exists": False,
+        "loaded": False,
+        "active": False,
+        "in_unit_cgroup": False,
+        "active_state": "",
+        "sub_state": "",
+        "main_pid": 0,
+    }
+    if IS_WINDOWS:
+        return info
+
+    try:
+        cgroup_text = Path("/proc/self/cgroup").read_text(encoding="utf-8", errors="replace")
+        for line in cgroup_text.splitlines():
+            clean = line.strip()
+            if f"/{unit_name}" in clean or clean.endswith(unit_name):
+                info["in_unit_cgroup"] = True
+                break
+    except OSError:
+        pass
+
+    unit_path = _linux_systemd_unit_path().parent / unit_name
+    info["unit_exists"] = unit_path.is_file()
+
+    if shutil.which("systemctl"):
+        try:
+            proc = subprocess.run(
+                [
+                    "systemctl",
+                    "--user",
+                    "show",
+                    unit_name,
+                    "-p",
+                    "LoadState",
+                    "-p",
+                    "ActiveState",
+                    "-p",
+                    "SubState",
+                    "-p",
+                    "MainPID",
+                    "--value",
+                ],
+                env=_linux_systemd_env(),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if proc.returncode == 0:
+                info["available"] = True
+                lines = [ln.strip() for ln in proc.stdout.splitlines()]
+                load_state = lines[0] if len(lines) > 0 else ""
+                active_state = lines[1] if len(lines) > 1 else ""
+                sub_state = lines[2] if len(lines) > 2 else ""
+                main_pid_raw = lines[3] if len(lines) > 3 else ""
+                info["loaded"] = load_state == "loaded"
+                info["active_state"] = active_state
+                info["sub_state"] = sub_state
+                info["active"] = active_state in ("active", "activating", "reloading")
+                try:
+                    info["main_pid"] = int(main_pid_raw)
+                except ValueError:
+                    info["main_pid"] = 0
+        except Exception:
+            pass
+
+    return info
+
+
+def should_use_systemd_user_control(
+    action: str,
+    info: dict[str, Any] | None = None,
+) -> tuple[bool, str]:
+    """Decide whether Dashboard start/stop/restart should be delegated to `systemctl --user`."""
+    if action not in ("start", "stop", "restart"):
+        return False, "unsupported_action"
+    if info is None:
+        if IS_WINDOWS:
+            return False, "not_linux"
+        info = linux_systemd_service_info()
+    if not info.get("available"):
+        return False, "systemd_unavailable"
+    if not (info.get("loaded") or info.get("unit_exists")):
+        return False, "unit_not_installed"
+    if info.get("in_unit_cgroup") or info.get("active"):
+        return True, "systemd_owned"
+    return False, "not_systemd_owned"
+
+
+def run_linux_systemd_control(
+    action: str,
+    unit_name: str = LINUX_SYSTEMD_SERVICE,
+) -> tuple[bool, str]:
+    """Dispatch `systemctl --user --no-block <action> <unit_name>` with session-bus env fallbacks."""
+    if action not in ("start", "stop", "restart"):
+        return False, f"Unsupported action: {action}"
+    try:
+        proc = subprocess.run(
+            ["systemctl", "--user", "--no-block", action, unit_name],
+            env=_linux_systemd_env(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        msg = (proc.stderr or proc.stdout or "").strip()
+        return proc.returncode == 0, msg
+    except Exception as exc:
+        return False, str(exc)
 
 
 def _linux_systemd_unit_path() -> Path:

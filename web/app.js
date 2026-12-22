@@ -1232,10 +1232,28 @@
   // --- Control actions ---
   async function runControl(action) {
     if (action === "stop" && !confirm("Stop MCP Server, Tunnel, and Dashboard?")) return;
-    const r = await api(`/api/control/${action}`, { method: "POST" });
-    const data = await r.json();
-    showToast(data.message || `Action '${action}' sent.`);
-    if (action === "restart") $("restartBanner").classList.add("hidden");
+    try {
+      const r = await api(`/api/control/${action}`, { method: "POST" });
+      let data = {};
+      try {
+        data = await r.json();
+      } catch (_err) {
+        data = {};
+      }
+      if (!r.ok) {
+        showToast(data.message || data.error || `Action '${action}' failed (${r.status}).`);
+        return;
+      }
+      showToast(data.message || `Action '${action}' sent.`);
+      if (action === "restart") $("restartBanner").classList.add("hidden");
+    } catch (_err) {
+      if (action === "restart") {
+        showToast("Restart triggered — reconnecting...");
+        $("restartBanner").classList.add("hidden");
+      } else {
+        showToast(`Action '${action}' failed: connection interrupted.`);
+      }
+    }
   }
 
   // --- Gallery, Jobs, Commands, Prompts, Memory, Tasks, External MCP ---
