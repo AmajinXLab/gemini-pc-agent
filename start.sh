@@ -357,11 +357,18 @@ rt = {
 dest = Path(sys.argv[8])
 dest.parent.mkdir(parents=True, exist_ok=True)
 tmp = dest.with_name(f"{dest.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as fh:
-    fh.write(json.dumps(rt, indent=2) + "\n")
-os.chmod(tmp, 0o600)
-os.replace(tmp, dest)
+try:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(rt, indent=2) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, dest)
+except Exception:
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError:
+        pass
+    raise
 ' "$MODE" "$EXPOSE" "$HTTPS_PORT" "$FORCE_OVERWRITE" "$PORT" "$ADMIN_ENABLED" "$ADMIN_PORT" "$ROOT/logs/runtime.json"
 
 if [[ "$MODE" == "cloudflare" ]]; then
@@ -418,7 +425,8 @@ if [[ -n "$PUB_BASE" ]]; then
   else
     MCP_URL="$PUB_BASE/mcp"
   fi
-  printf '%s' "$MCP_URL" > "$ROOT/public-url.txt"
+  (umask 077 && printf '%s' "$MCP_URL" > "$ROOT/public-url.txt")
+  chmod 600 "$ROOT/public-url.txt" 2>/dev/null || true
   CLIP_NOTE="Not copied (no clipboard tool/display)"
   if copy_clipboard "$MCP_URL"; then
     CLIP_NOTE="MCP URL copied"

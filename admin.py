@@ -136,9 +136,10 @@ def _audit(action: str, detail: str) -> None:
 
 
 def _load_admin_token() -> str:
-    token_name = str(cfg.get("admin.token_file", "admin-token.txt"))
-    token_path = BASE_DIR / token_name
-    if not token_path.exists():
+    token_path = cfg.resolve_safe_token_path(
+        BASE_DIR, cfg.get("admin.token_file", "admin-token.txt"), default="admin-token.txt"
+    )
+    if token_path is None or not token_path.is_file():
         return ""
     try:
         return token_path.read_text(encoding="utf-8-sig").strip()

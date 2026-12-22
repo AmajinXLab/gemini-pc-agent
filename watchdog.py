@@ -387,6 +387,26 @@ def _atomic_write_json(path: Path, payload: dict) -> None:
                 pass
 
 
+def _atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        if mode is not None and os.name != "nt":
+            try:
+                os.chmod(tmp_name, mode)
+            except OSError:
+                pass
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.remove(tmp_name)
+            except OSError:
+                pass
+
+
 def write_state(**kw) -> None:
     data = read_state()
     data.update(kw)
@@ -406,9 +426,8 @@ def load_mcp_token(base_dir: Path | None = None) -> str:
     auth = (c.get("auth") or {}) if isinstance(c, dict) else {}
     if not bool(auth.get("enabled", True)):
         return ""
-    token_name = str(auth.get("token_file", "secret-token.txt") or "secret-token.txt")
-    token_path = root / token_name
-    if token_path.is_file():
+    token_path = cfg.resolve_safe_token_path(root, auth.get("token_file"), default="secret-token.txt")
+    if token_path is not None and token_path.is_file():
         try:
             tok = token_path.read_text(encoding="utf-8-sig").strip()
             if tok:
@@ -698,7 +717,7 @@ def sync_cloudflare_public_url(
     state_file = logs_dir / "state.json"
     if _LAST_SYNCED_CF_URL != mcp_url or not pub_file.exists():
         try:
-            pub_file.write_text(mcp_url + "\n", encoding="utf-8")
+            _atomic_write_text(pub_file, mcp_url + "\n", mode=0o600)
         except OSError:
             pass
         try:
@@ -1077,6 +1096,11 @@ def main() -> int:
             if server is None or server.poll() is not None:
                 if server is not None:
                     log(f"MCP server exited (code {server.returncode}) - restarting")
+                token = load_mcp_token()
+                if token:
+                    os.environ["GEMINI_AGENT_TOKEN"] = token
+                else:
+                    os.environ.pop("GEMINI_AGENT_TOKEN", None)
                 server = spawn_server(PORT, token)
                 server_started_at = time.monotonic()
                 server_unhealthy_streak = 0
@@ -1105,6 +1129,11 @@ def main() -> int:
                     "consecutive /health checks - restarting wedged server"
                 )
                 graceful_stop_process(server.pid)
+                token = load_mcp_token()
+                if token:
+                    os.environ["GEMINI_AGENT_TOKEN"] = token
+                else:
+                    os.environ.pop("GEMINI_AGENT_TOKEN", None)
                 server = spawn_server(PORT, token)
                 server_started_at = time.monotonic()
                 server_unhealthy_streak = 0

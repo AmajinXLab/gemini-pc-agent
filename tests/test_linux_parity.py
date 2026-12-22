@@ -413,7 +413,53 @@ async def run_m4_tests() -> int:
                 '"token":' not in start_sh_text
                 and '"$TOKEN" "$ADMIN_ENABLED"' not in start_sh_text
                 and "0o600" in start_sh_text
+                and "tmp.unlink(missing_ok=True)" in start_sh_text
+                and 'umask 077 && printf' in start_sh_text
+                and 'chmod 600 "$ROOT/public-url.txt"' in start_sh_text
                 and "token           = $env:GEMINI_AGENT_TOKEN" not in start_ps1_text,
+            )
+
+            # L4c: auth.token_file & admin.token_file containment (reject traversal, absolute paths, and external symlinks)
+            bad_token_inputs = ["/etc/passwd", "../outside.txt", "sub/token.txt", r"C:\outside.txt", "tok.txt:ads"]
+            val_rejected_all = True
+            for bad_tf in bad_token_inputs:
+                c_bad_auth = copy.deepcopy(cfg.DEFAULT_CONFIG)
+                c_bad_auth["auth"]["token_file"] = bad_tf
+                try:
+                    cfg._validate(c_bad_auth)
+                    val_rejected_all = False
+                except ValueError:
+                    pass
+                c_bad_adm = copy.deepcopy(cfg.DEFAULT_CONFIG)
+                c_bad_adm["admin"]["token_file"] = bad_tf
+                try:
+                    cfg._validate(c_bad_adm)
+                    val_rejected_all = False
+                except ValueError:
+                    pass
+                if cfg.resolve_safe_token_path(env["runtime"], bad_tf, default="secret-token.txt") is not None:
+                    val_rejected_all = False
+            check(
+                "L4: token_file validation & resolver reject absolute, traversal, subpath, and ADS values",
+                val_rejected_all,
+            )
+
+            outside_tok = tdp / "outside-secret.txt"
+            outside_tok.write_text("leaked_external_secret\n", encoding="utf-8")
+            ext_link = env["runtime"] / "ext-token-link.txt"
+            symlink_blocked_ok = True
+            try:
+                ext_link.symlink_to(outside_tok)
+                if cfg.resolve_safe_token_path(env["runtime"], "ext-token-link.txt", default="secret-token.txt") is not None:
+                    symlink_blocked_ok = False
+                with mock.patch.object(cfg, "get", side_effect=lambda k, d=None, **kw: "ext-token-link.txt" if k == "admin.token_file" else d):
+                    if admin._load_admin_token() != "":
+                        symlink_blocked_ok = False
+            except OSError:
+                pass
+            check(
+                "L4: resolve_safe_token_path and admin._load_admin_token reject symlinks escaping project root",
+                symlink_blocked_ok,
             )
 
             # Simulate Linux systemctl --user enable and disable (mocked, zero live systemd changes)

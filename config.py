@@ -254,6 +254,12 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
     if auth_mode not in ("oauth", "token"):
         auth_mode = "oauth"
     auth["mode"] = auth_mode
+    auth["token_file"] = _validate_token_filename(
+        auth.get("token_file"), "auth.token_file", "secret-token.txt"
+    )
+    admin["token_file"] = _validate_token_filename(
+        admin.get("token_file"), "admin.token_file", "admin-token.txt"
+    )
     auth["public_base_url"] = str(auth.get("public_base_url", "") or "").strip().rstrip("/")
     try:
         at_ttl = int(auth.get("oauth_access_ttl_seconds", 3600))
@@ -633,14 +639,56 @@ def set_value(dotted_key: str, value: Any, path: Path = CONFIG_FILE) -> dict[str
         return save(cfg, path=path)
 
 
+def _validate_token_filename(raw: Any, field: str, default: str) -> str:
+    """Ensure token_file is a plain filename inside the project root (no path traversal or absolute paths)."""
+    if raw is None:
+        return default
+    name = str(raw).strip()
+    if not name:
+        return default
+    if (
+        "\x00" in name
+        or "\r" in name
+        or "\n" in name
+        or "/" in name
+        or "\\" in name
+        or ":" in name
+        or name in (".", "..")
+        or Path(name).is_absolute()
+    ):
+        raise ValueError(f"{field} must be a plain filename inside the project root (got {raw!r})")
+    return name
+
+
+def resolve_safe_token_path(base_dir: Path, raw_name: Any, *, default: str) -> Path | None:
+    """Resolve a configured token_file strictly beneath base_dir, rejecting traversal and external symlinks."""
+    try:
+        name = _validate_token_filename(raw_name, "token_file", default)
+    except ValueError:
+        return None
+    root = Path(base_dir).resolve()
+    candidate = root / name
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return None
+    if not resolved.is_relative_to(root):
+        return None
+    return resolved
+
+
 def get_redacted(path: Path = CONFIG_FILE) -> dict[str, Any]:
     """Return config safe for API responses (no raw token values). Does not mutate stored config."""
     cfg = copy.deepcopy(load(path))
     # Token files only hold filenames, never raw secrets, but mark status explicitly.
-    auth_file = BASE_DIR / str(cfg.get("auth", {}).get("token_file", "secret-token.txt"))
-    admin_file = BASE_DIR / str(cfg.get("admin", {}).get("token_file", "admin-token.txt"))
-    cfg.setdefault("auth", {})["token_present"] = auth_file.exists() and bool(auth_file.read_text(encoding="utf-8-sig").strip())
-    cfg.setdefault("admin", {})["token_present"] = admin_file.exists() and bool(admin_file.read_text(encoding="utf-8-sig").strip())
+    auth_file = resolve_safe_token_path(BASE_DIR, cfg.get("auth", {}).get("token_file"), default="secret-token.txt")
+    admin_file = resolve_safe_token_path(BASE_DIR, cfg.get("admin", {}).get("token_file"), default="admin-token.txt")
+    cfg.setdefault("auth", {})["token_present"] = bool(
+        auth_file and auth_file.is_file() and auth_file.read_text(encoding="utf-8-sig").strip()
+    )
+    cfg.setdefault("admin", {})["token_present"] = bool(
+        admin_file and admin_file.is_file() and admin_file.read_text(encoding="utf-8-sig").strip()
+    )
     return cfg
 
 

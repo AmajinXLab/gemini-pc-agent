@@ -405,14 +405,17 @@ def main() -> int:
                 )
                 synced = watchdog.sync_cloudflare_public_url(cf_logs, tmp_root, token="tok123", auth_mode="oauth")
                 state_cf = json.loads((cf_logs / "state.json").read_text(encoding="utf-8"))
-                pub_txt = (tmp_root / "public-url.txt").read_text(encoding="utf-8").strip()
+                pub_path = tmp_root / "public-url.txt"
+                pub_txt = pub_path.read_text(encoding="utf-8").strip()
+                pub_mode_ok = True if os.name == "nt" else ((pub_path.stat().st_mode & 0o777) == 0o600)
                 check(
-                    "CLOUDFLARE: sync_cloudflare_public_url writes fresh URL to public-url.txt and state.json",
+                    "CLOUDFLARE: sync_cloudflare_public_url writes fresh URL (0600 on POSIX) to public-url.txt and state.json",
                     synced == "https://fresh-quick-99.trycloudflare.com"
                     and pub_txt == "https://fresh-quick-99.trycloudflare.com/mcp"
+                    and pub_mode_ok
                     and state_cf.get("mode") == "cloudflare"
                     and state_cf.get("url") == "https://fresh-quick-99.trycloudflare.com",
-                    f"synced={synced}, pub={pub_txt}, state={state_cf}",
+                    f"synced={synced}, pub={pub_txt}, mode_ok={pub_mode_ok}, state={state_cf}",
                 )
 
             stale_state = tmp_root / "logs" / "state.json"
