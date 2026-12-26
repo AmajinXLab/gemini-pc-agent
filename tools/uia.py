@@ -78,9 +78,13 @@ foreach ($el in $all) {
     $name = ($c.Name + "").Trim()
     $aid = ($c.AutomationId + "").Trim()
     if (-not $name -and -not $aid) { continue }
+    $ctype = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+    if ($env:GEMINI_UIA_TYPE -and $ctype -ine $env:GEMINI_UIA_TYPE) { continue }
+    if ($env:GEMINI_UIA_NAME -and
+        $name.IndexOf($env:GEMINI_UIA_NAME, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and
+        $aid.IndexOf($env:GEMINI_UIA_NAME, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
     $r = $c.BoundingRectangle
     if ([double]::IsInfinity($r.Width) -or [double]::IsNaN($r.Width) -or $r.Width -le 1 -or $r.Height -le 1) { continue }
-    $ctype = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
     $cx = [int]($r.X + $r.Width / 2)
     $cy = [int]($r.Y + $r.Height / 2)
     [void]$items.Add([pscustomobject]@{
@@ -103,7 +107,13 @@ $out | ConvertTo-Json -Depth 4 -Compress
 """
 
 
-def _query_ui_elements(window_title: str = "", max_elements: int = 80) -> dict[str, Any]:
+def _clean_filter(value: str | None) -> str:
+    return (value or "").replace("\x00", "").strip()
+
+
+def _query_ui_elements(
+    window_title: str = "", max_elements: int = 80, name_filter: str = "", control_type: str = "",
+) -> dict[str, Any]:
     if not pos.IS_WINDOWS:
         return {
             "error": "Windows UI Automation (inspect_ui/click_element) is only available on Windows. "
@@ -124,6 +134,10 @@ def _query_ui_elements(window_title: str = "", max_elements: int = 80) -> dict[s
         errors="replace",
         timeout=20,
         creationflags=CREATE_NO_WINDOW,
+        env=pos.filter_subprocess_env({
+            "GEMINI_UIA_NAME": _clean_filter(name_filter),
+            "GEMINI_UIA_TYPE": _clean_filter(control_type),
+        }),
     )
     raw = (proc.stdout or "").strip()
     if not raw:
@@ -139,7 +153,9 @@ def _query_ui_elements(window_title: str = "", max_elements: int = 80) -> dict[s
 
 def register(mcp) -> None:
     @mcp.tool(annotations=RO, structured_output=False)
-    def inspect_ui(window_title: str = "", max_elements: int = 80) -> str:
+    def inspect_ui(
+        window_title: str = "", max_elements: int = 80, name_filter: str = "", control_type: str = "",
+    ) -> str:
         """Inspect interactive UI controls (buttons, inputs, tabs, menus) via Windows UI Automation.
 
         Supported platforms: Windows desktop only (.NET UIAutomationClient; unavailable on Linux or headless sessions).
@@ -148,8 +164,12 @@ def register(mcp) -> None:
         Args:
             window_title: Partial title of window to inspect (empty = currently focused window).
             max_elements: Maximum UI controls to list (default 80, max 250).
+            name_filter: Case-insensitive substring of Name or AutomationId, applied before the limit.
+            control_type: Exact control type (case-insensitive), e.g. Button or Edit.
         """
-        data = _query_ui_elements(window_title=window_title, max_elements=max_elements)
+        data = _query_ui_elements(
+            window_title=window_title, max_elements=max_elements, name_filter=name_filter, control_type=control_type,
+        )
         if data.get("error"):
             return f"ERROR: {data['error']}"
         elems = data.get("elements") or []
@@ -181,11 +201,17 @@ def register(mcp) -> None:
             control_type: Optional ControlType filter (e.g. 'Button', 'Edit', 'MenuItem', 'TabItem').
             double: Perform a double-click if true.
         """
-        data = _query_ui_elements(window_title=window_title, max_elements=200)
+        name = _clean_filter(name)
+        if not name:
+            return "ERROR: A non-empty UI element name or AutomationId is required."
+        control_type = _clean_filter(control_type)
+        data = _query_ui_elements(
+            window_title=window_title, max_elements=200, name_filter=name, control_type=control_type,
+        )
         if data.get("error"):
             return f"ERROR: {data['error']}"
-        needle = name.strip().lower()
-        ctype_low = control_type.strip().lower()
+        needle = name.lower()
+        ctype_low = control_type.lower()
         match = None
         for el in data.get("elements") or []:
             if ctype_low and str(el.get("type", "")).lower() != ctype_low:
