@@ -385,10 +385,12 @@ def main() -> int:
                 patch.object(watchdog, "LOG_FILE", cf_logs / "watchdog.log"),
                 patch.object(watchdog, "BASE", tmp_root),
                 patch.object(watchdog, "_LAST_SYNCED_CF_URL", None),
-                patch.object(watchdog, "_cloudflared_bin", return_value="/usr/bin/cloudflared"),
-                patch.object(watchdog.subprocess, "Popen", side_effect=_fake_cf_popen),
             ):
-                p_cf = watchdog.spawn_tunnel("cloudflare", 8767, 8767)
+                with (
+                    patch.object(watchdog, "_cloudflared_bin", return_value="/usr/bin/cloudflared"),
+                    patch.object(watchdog.subprocess, "Popen", side_effect=_fake_cf_popen),
+                ):
+                    p_cf = watchdog.spawn_tunnel("cloudflare", 8767, 8767)
                 cf_cmd = captured_cf_cmds[-1] if captured_cf_cmds else []
                 check(
                     "CLOUDFLARE: spawn_tunnel uses --protocol http2, 127.0.0.1, and truncates stale tunnel logs",
