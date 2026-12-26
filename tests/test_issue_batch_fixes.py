@@ -360,7 +360,11 @@ async def test_t5_issue20_enhancements(env: dict) -> None:
     # 4. run_command writes structured telemetry to actions.log
     action_log = env["action_log"]
     action_log.write_text("", encoding="utf-8")
-    await mcp_server.mcp.call_tool("run_command", {"command": "echo TELEMETRY_OK", "cwd": str(env["workspace"])})
+    run_args = {"command": "echo TELEMETRY_OK", "cwd": str(env["workspace"])}
+    if pos.IS_WINDOWS:
+        # Avoid windows-latest PowerShell 5.1 cmdlet module-load cold latency (~28s > 8s soft timeout)
+        run_args["shell"] = "cmd"
+    await mcp_server.mcp.call_tool("run_command", run_args)
     log_txt = action_log.read_text(encoding="utf-8")
     check(
         "T5: run_command logs status, exit_code, duration_ms, and job_id",
