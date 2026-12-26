@@ -209,6 +209,8 @@ def _write_json_atomic(path: Path, data: Any, *, mode: int | None = None) -> Non
             pass
     else:
         tmp.write_text(payload, encoding="utf-8")
+        if mode is not None and (mode & 0o077) == 0 and os.name == "nt":
+            pos.restrict_file_permissions(tmp)
     last_err: Exception | None = None
     for _ in range(8):
         try:

@@ -157,6 +157,93 @@ def main() -> int:
         ascii(decoded_gbk),
     )
 
+    # 11. Windows ACL parity: restrict_file_permissions tries DOMAIN\USER then bare USER
+    from types import SimpleNamespace
+    from unittest import mock
+
+    with tempfile.NamedTemporaryFile("w", delete=False) as tf_acl:
+        tf_acl.write("acl-test")
+        acl_path = Path(tf_acl.name)
+    try:
+        icacls_calls: list[list[str]] = []
+
+        def _fake_icacls(argv, **kwargs):
+            icacls_calls.append(list(argv))
+            return SimpleNamespace(returncode=1 if len(icacls_calls) == 1 else 0)
+
+        with (
+            mock.patch.object(pos, "IS_WINDOWS", True),
+            mock.patch.dict(os.environ, {"USERDOMAIN": "MYDOM", "USERNAME": "Alice"}, clear=False),
+            mock.patch.object(pos.subprocess, "run", side_effect=_fake_icacls),
+        ):
+            ok_acl = pos.restrict_file_permissions(acl_path)
+        check(
+            "restrict_file_permissions Windows domain+fallback",
+            ok_acl
+            and len(icacls_calls) == 2
+            and icacls_calls[0][-1] == "MYDOM\\Alice:(F)"
+            and icacls_calls[1][-1] == "Alice:(F)",
+            str(icacls_calls),
+        )
+    finally:
+        acl_path.unlink(missing_ok=True)
+
+    # 12. Linux Wayland KDE spectacle preference, bbox crop, and grim->spectacle fallback
+    from PIL import Image as PILImage
+
+    spec_cmds: list[list[str]] = []
+
+    def _fake_shot_run_kde(argv, **kwargs):
+        spec_cmds.append(list(argv))
+        out_file = Path(argv[-1])
+        PILImage.new("RGB", (40, 30), color=(10, 20, 30)).save(out_file, format="PNG")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    with (
+        mock.patch.object(pos, "IS_WINDOWS", False),
+        mock.patch.object(pos, "IS_LINUX", True),
+        mock.patch.object(pos, "ensure_display_env", return_value={"session_type": "wayland", "display": ":0", "wayland_display": "wayland-0", "desktop": "KDE"}),
+        mock.patch.object(pos, "gui_env", return_value={"XDG_CURRENT_DESKTOP": "KDE", "WAYLAND_DISPLAY": "wayland-0"}),
+        mock.patch.object(pos.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}" if name in ("grim", "spectacle") else None),
+        mock.patch.object(pos.subprocess, "run", side_effect=_fake_shot_run_kde),
+    ):
+        im_kde = pos.take_screenshot_pil(bbox=(5, 5, 25, 20))
+    check(
+        "take_screenshot_pil KDE Wayland uses spectacle + crop",
+        im_kde.size == (20, 15)
+        and len(spec_cmds) == 1
+        and spec_cmds[0][:5] == ["/usr/bin/spectacle", "-b", "-n", "-f", "-o"],
+        f"size={im_kde.size} cmds={spec_cmds}",
+    )
+
+    fb_cmds: list[list[str]] = []
+
+    def _fake_shot_run_fb(argv, **kwargs):
+        fb_cmds.append(list(argv))
+        if Path(argv[0]).name == "grim":
+            return SimpleNamespace(returncode=1, stdout="", stderr="compositor unsupported")
+        out_file = Path(argv[-1])
+        PILImage.new("RGB", (16, 12), color=(40, 50, 60)).save(out_file, format="PNG")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    with (
+        mock.patch.object(pos, "IS_WINDOWS", False),
+        mock.patch.object(pos, "IS_LINUX", True),
+        mock.patch.object(pos, "ensure_display_env", return_value={"session_type": "wayland", "display": "", "wayland_display": "wayland-0", "desktop": "Hyprland"}),
+        mock.patch.object(pos, "gui_env", return_value={"XDG_CURRENT_DESKTOP": "Hyprland", "WAYLAND_DISPLAY": "wayland-0"}),
+        mock.patch.object(pos.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}" if name in ("grim", "spectacle") else None),
+        mock.patch.object(pos.subprocess, "run", side_effect=_fake_shot_run_fb),
+    ):
+        im_fb = pos.take_screenshot_pil()
+    check(
+        "take_screenshot_pil Wayland falls back grim->spectacle",
+        im_fb.size == (16, 12)
+        and len(fb_cmds) == 2
+        and Path(fb_cmds[0][0]).name == "grim"
+        and Path(fb_cmds[1][0]).name == "spectacle",
+        f"size={im_fb.size} cmds={[Path(c[0]).name for c in fb_cmds]}",
+    )
+
     print(f"\n===PLATFORM_OS TEST SUMMARY===\nFailures: {FAILS}\n=============================")
     return 1 if FAILS else 0
 

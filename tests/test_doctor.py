@@ -417,9 +417,49 @@ def run_doctor_tests() -> int:
         doctor.subprocess.run = lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
         st_empty, msg_empty = doctor._default_perm_checker(dummy_secret)
         check("D10b: empty icacls output with rc=0 returns WARN", st_empty == "WARN", f"{st_empty}: {msg_empty}")
+
+        # D10c: Authenticated Users broad ACE returns WARN
+        doctor.subprocess.run = lambda *a, **kw: SimpleNamespace(
+            returncode=0,
+            stdout=b"secret-token.txt NT AUTHORITY\\Authenticated Users:(I)(M)\r\n",
+            stderr=b"",
+        )
+        st_auth, msg_auth = doctor._default_perm_checker(dummy_secret)
+        check(
+            "D10c: Authenticated Users ACE returns WARN",
+            st_auth == "WARN" and "Authenticated Users" in msg_auth,
+            f"{st_auth}: {msg_auth}",
+        )
     finally:
         doctor.pos.IS_WINDOWS = orig_is_win
         doctor.subprocess.run = orig_subproc_run
+
+    # D10d: _check_security inspects mcp_servers.json, public-url.txt, and logs/runtime.json when present
+    sb_sec = tdp / "sec_files"
+    (sb_sec / "logs").mkdir(parents=True, exist_ok=True)
+    for rel in ("secret-token.txt", "admin-token.txt", "mcp_servers.json", "public-url.txt", "logs/runtime.json"):
+        (sb_sec / rel).write_text("placeholder-value-1234\n", encoding="utf-8")
+    inspected_rels: list[str] = []
+
+    def _recording_perm_checker(p: Path) -> tuple[str, str]:
+        inspected_rels.append(p.relative_to(sb_sec).as_posix())
+        return "PASS", f"{p.name} restricted"
+
+    sec_checks = doctor._check_security(
+        sb_sec,
+        copy.deepcopy(cfg.DEFAULT_CONFIG),
+        "ok",
+        "schema ok",
+        perm_checker=_recording_perm_checker,
+    )
+    perm_check = next((c for c in sec_checks if c["name"] == "token_permissions"), None)
+    check(
+        "D10d: _check_security inspects mcp_servers.json, public-url.txt, and logs/runtime.json",
+        perm_check is not None
+        and perm_check["status"] == "PASS"
+        and {"mcp_servers.json", "public-url.txt", "logs/runtime.json"}.issubset(set(inspected_rels)),
+        f"inspected={inspected_rels}",
+    )
 
     # D11: Watchdog Direct-Launch PID Ownership (systemd / non-wrapper launch)
     print("\n=== D11: Watchdog Direct-Launch PID Ownership ===")

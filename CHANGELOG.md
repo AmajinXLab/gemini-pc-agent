@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Windows ACL Parity & Linux KDE Wayland `spectacle` Screenshot Backend (`2026-12-26`)
+- `platform_os.py`, `security.py`, `watchdog.py`, `start.ps1`, `new-token.ps1`: hardened Windows owner-only ACL enforcement (`USERDOMAIN\USERNAME` with fallback to `USERNAME`, error-guarded `icacls`), cleared stale explicit ACEs before applying rules in `new-token.ps1`, applied `restrict_file_permissions()` inside `security._write_json_atomic(..., mode=0o600)` and `watchdog._atomic_write_text(..., mode=0o600)` on Windows, and added `Restrict-SensitiveFileAcl` in `start.ps1` for `logs/runtime.json` and `public-url.txt`.
+- `doctor.py`: expanded `_default_perm_checker()` Windows broad-principal checks to flag `NT AUTHORITY\Authenticated Users` / `Authenticated Users` and expanded `_check_security()` to audit `oauth-password.txt`, `oauth_store.json`, `mcp_servers.json`, `public-url.txt`, `logs/runtime.json`, and `logs/task-integrity.key` when present.
+- `platform_os.py`, `capabilities.py`: added `"desktop"` (`XDG_CURRENT_DESKTOP`) to `detect_display_env()`, added Linux KDE Plasma Wayland `spectacle` screenshot support (`-b -n -f -o` in a private temp directory, preferring `spectacle` on KDE Wayland and falling back `grim` -> `spectacle` on other Wayland compositors), and updated `detect_platform_capabilities()` accordingly.
+- `tests/test_doctor.py`, `tests/test_platform_os.py`, `tests/test_linux_parity.py`: added isolated regression tests covering Windows ACL fallback/broad-ACE/expanded-file checks, atomic writer ACL hooks, `start.ps1` ACL wiring, and KDE/non-KDE Wayland `spectacle` selection and fallback.
+
 ### Reliability, Windows PowerShell & DX Fixes (`#17`, `#18`, `#20`, `#21`, `2026-12-26`)
 - `server.py`, `tools/window_ext.py`, `config.py`, `config.example.json`: offloaded synchronous tool callables off the asyncio event loop inside `PolicyFastMCP.add_tool()` (preserving original `fn_metadata`/`inputSchema`), converted `wait_for_window` and `sleep_seconds` to `async def` with `asyncio.sleep()` and `12s`/`10s` per-call caps, and lowered default `server.sync_command_soft_timeout` from `12` to `8` seconds (`#21`).
 - `platform_os.py`, `watchdog.py`, `admin.py`, `doctor.py`, `start.sh`: added `is_loopback_url()` / `urlopen_loopback_safe()` using a proxy-free opener strictly for loopback URLs (and raised `watchdog.http_health_alive()` default timeout from `3s` to `5s`) so local proxy software never triggers spurious watchdog restarts (`#21`).

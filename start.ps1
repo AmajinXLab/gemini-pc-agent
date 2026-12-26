@@ -482,6 +482,20 @@ if ($Mode -eq "cloudflare") {
 # --- watchdog ----------------------------------------------------------------
 # Spawned via WMI so it is NOT tied to this script's job object and survives
 # the shell closing. It keeps the MCP server + tunnel alive and restarts them.
+function Restrict-SensitiveFileAcl {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
+    $user = $env:USERNAME
+    if (-not $user) { return }
+    $principal = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$user" } else { $user }
+    try {
+        & icacls $Path /inheritance:r /grant:r "${principal}:(F)" 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0 -and $env:USERDOMAIN) {
+            & icacls $Path /inheritance:r /grant:r "${user}:(F)" 2>$null | Out-Null
+        }
+    } catch { }
+}
+
 function Start-Detached {
     param([string]$CommandLine, [string]$WorkingDirectory)
     $cmd = "cmd.exe /c `"pushd `"$WorkingDirectory`" && $CommandLine`""
@@ -513,6 +527,7 @@ $watchdogErr = Join-Path $Logs "watchdog.err.log"
     admin_enabled   = $AdminEnabled
     admin_port      = $AdminPort
 } | ConvertTo-Json | Set-Content -Path (Join-Path $Logs "runtime.json") -Encoding UTF8
+Restrict-SensitiveFileAcl -Path (Join-Path $Logs "runtime.json")
 
 $watchdogCmd = "`"$PythonwExe`" `"$Root\watchdog.py`" >> `"$watchdogOut`" 2>> `"$watchdogErr`""
 $watchdogPid = Start-Detached -CommandLine $watchdogCmd -WorkingDirectory $Root
@@ -588,6 +603,7 @@ if ($publicUrl) {
     }
     # UTF8 without BOM so the URL pastes cleanly into Gemini
     [System.IO.File]::WriteAllText($UrlFile, $mcpUrl, (New-Object System.Text.UTF8Encoding $false))
+    Restrict-SensitiveFileAcl -Path $UrlFile
     # Clipboard: Set-Clipboard in PowerShell 5.1 uses delayed OLE rendering and
     # loses the data when this process exits. Use the native clip.exe instead.
     # Piping appends CRLF, so redirect a BOM-less temp file for an exact copy.

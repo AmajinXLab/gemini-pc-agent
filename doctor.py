@@ -190,8 +190,14 @@ def _default_perm_checker(path: Path) -> tuple[str, str]:
         if not out.strip():
             return "WARN", f"Unable to inspect Windows ACL for {path.name}"
         low = out.lower()
-        if "everyone:" in low or "builtin\\users:" in low:
-            return "WARN", f"{path.name} ACL grants broad Everyone/Users access"
+        broad_principals = (
+            "everyone:",
+            "builtin\\users:",
+            "nt authority\\authenticated users:",
+            "authenticated users:",
+        )
+        if any(p in low for p in broad_principals):
+            return "WARN", f"{path.name} ACL grants broad Everyone/Users/Authenticated Users access"
         if proc.returncode == 0:
             return "PASS", f"{path.name} ACL restricted"
         return "WARN", f"Unable to inspect Windows ACL for {path.name}"
@@ -569,8 +575,18 @@ def _check_security(
 
     existing_sec_files = [
         fp
-        for name in dict.fromkeys([mcp_tok_name, adm_tok_name, "admin-totp.txt"])
-        if (fp := base / name).is_file()
+        for fp in dict.fromkeys([
+            base / mcp_tok_name,
+            base / adm_tok_name,
+            base / "admin-totp.txt",
+            base / "oauth-password.txt",
+            base / "oauth_store.json",
+            base / "mcp_servers.json",
+            base / "public-url.txt",
+            base / "logs" / "runtime.json",
+            base / "logs" / "task-integrity.key",
+        ])
+        if fp.is_file()
     ]
     if not existing_sec_files:
         checks.append(_make_check("Security", "token_permissions", "WARN", "No token files on disk to verify permissions"))

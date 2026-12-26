@@ -400,6 +400,8 @@ def _atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> Non
                 os.chmod(tmp_name, mode)
             except OSError:
                 pass
+        elif mode is not None and (mode & 0o077) == 0 and os.name == "nt":
+            pos.restrict_file_permissions(Path(tmp_name))
         os.replace(tmp_name, path)
     finally:
         if os.path.exists(tmp_name):

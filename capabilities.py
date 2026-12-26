@@ -115,9 +115,16 @@ def detect_platform_capabilities(
         screenshot = False
         screenshot_backend = "none"
     elif display_server == "wayland":
-        if which("grim"):
+        is_kde = "kde" in str(disp.get("desktop") or "").lower()
+        if is_kde and which("spectacle"):
+            screenshot = True
+            screenshot_backend = "spectacle"
+        elif which("grim"):
             screenshot = True
             screenshot_backend = "grim"
+        elif which("spectacle"):
+            screenshot = True
+            screenshot_backend = "spectacle"
         elif bool(disp.get("display")):
             if which("scrot"):
                 screenshot = True

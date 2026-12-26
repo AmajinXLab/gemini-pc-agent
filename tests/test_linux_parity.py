@@ -254,6 +254,68 @@ async def run_m4_tests() -> int:
                 str(xway_caps),
             )
 
+            spec_only_caps = capabilities.detect_platform_capabilities(
+                is_windows=False, is_linux=True, is_macos=False,
+                display_env={"session_type": "wayland", "display": "", "wayland_display": "wayland-0", "desktop": "KDE"},
+                which_fn=lambda b: f"/usr/bin/{b}" if b in {"wl-copy", "wl-paste", "spectacle"} else None,
+                has_module_fn=lambda m: m in {"playwright"},
+            )
+            check(
+                "L2: Pure Wayland with spectacle (no grim, no DISPLAY) detects screenshot_backend=spectacle",
+                spec_only_caps["screenshot"] and spec_only_caps["screenshot_backend"] == "spectacle",
+                str(spec_only_caps),
+            )
+
+            kde_both_caps = capabilities.detect_platform_capabilities(
+                is_windows=False, is_linux=True, is_macos=False,
+                display_env={"session_type": "wayland", "display": ":0", "wayland_display": "wayland-0", "desktop": "KDE"},
+                which_fn=lambda b: f"/usr/bin/{b}" if b in {"wl-copy", "wl-paste", "grim", "spectacle"} else None,
+                has_module_fn=lambda m: m in {"PIL", "playwright"},
+            )
+            check(
+                "L2: KDE Wayland with both grim and spectacle prefers spectacle",
+                kde_both_caps["screenshot"] and kde_both_caps["screenshot_backend"] == "spectacle",
+                str(kde_both_caps),
+            )
+
+            non_kde_both_caps = capabilities.detect_platform_capabilities(
+                is_windows=False, is_linux=True, is_macos=False,
+                display_env={"session_type": "wayland", "display": "", "wayland_display": "wayland-0", "desktop": "sway"},
+                which_fn=lambda b: f"/usr/bin/{b}" if b in {"wl-copy", "wl-paste", "grim", "spectacle"} else None,
+                has_module_fn=lambda m: m in {"playwright"},
+            )
+            check(
+                "L2: Non-KDE Wayland with both grim and spectacle prefers grim",
+                non_kde_both_caps["screenshot"] and non_kde_both_caps["screenshot_backend"] == "grim",
+                str(non_kde_both_caps),
+            )
+
+            # Windows ACL atomic writer parity + start.ps1 static check
+            acl_restricted: list[Path] = []
+            real_path_cls = type(Path())
+            with (
+                mock.patch.object(pos, "restrict_file_permissions", side_effect=lambda p: acl_restricted.append(p) or True),
+                mock.patch.object(security.os, "name", "nt"),
+                mock.patch.object(watchdog, "Path", real_path_cls),
+            ):
+                security._write_json_atomic(env["runtime"] / "acl_json.json", {"ok": True}, mode=0o600)
+                watchdog._atomic_write_text(env["runtime"] / "acl_txt.txt", "https://example.test/mcp\n", mode=0o600)
+            check(
+                "L2: atomic writers call restrict_file_permissions on Windows when mode=0o600",
+                len(acl_restricted) == 2
+                and str(acl_restricted[0]).endswith(".tmp")
+                and str(acl_restricted[1]).endswith(".tmp"),
+                str(acl_restricted),
+            )
+
+            start_ps1_text = (ROOT / "start.ps1").read_text(encoding="utf-8")
+            check(
+                "L2: start.ps1 defines Restrict-SensitiveFileAcl and applies it to runtime.json and UrlFile",
+                "function Restrict-SensitiveFileAcl" in start_ps1_text
+                and 'Restrict-SensitiveFileAcl -Path (Join-Path $Logs "runtime.json")' in start_ps1_text
+                and "Restrict-SensitiveFileAcl -Path $UrlFile" in start_ps1_text,
+            )
+
             headless_caps = capabilities.detect_platform_capabilities(
                 is_windows=False, is_linux=True, is_macos=False,
                 display_env={"session_type": "headless", "display": "", "wayland_display": ""},

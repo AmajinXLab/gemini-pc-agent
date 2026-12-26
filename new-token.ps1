@@ -30,6 +30,7 @@ $token = [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replac
 try {
     $acl = Get-Acl $TokenFile
     $acl.SetAccessRuleProtection($true, $false)
+    foreach ($existing in @($acl.Access)) { [void]$acl.RemoveAccessRule($existing) }
     $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
         "$env:USERDOMAIN\$env:USERNAME", "FullControl", "Allow")
     $acl.SetAccessRule($rule)

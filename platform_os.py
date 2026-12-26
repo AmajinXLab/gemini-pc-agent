@@ -174,11 +174,12 @@ def subprocess_popen_kwargs(*, detached: bool = False, no_window: bool = True) -
 def detect_display_env() -> dict[str, str]:
     """Detect active desktop display environment (windows | wayland | x11 | headless)."""
     if IS_WINDOWS:
-        return {"session_type": "windows", "display": "", "wayland_display": ""}
+        return {"session_type": "windows", "display": "", "wayland_display": "", "desktop": ""}
 
     wayland = os.environ.get("WAYLAND_DISPLAY", "").strip()
     display = os.environ.get("DISPLAY", "").strip()
     xdg = os.environ.get("XDG_SESSION_TYPE", "").strip().lower()
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").strip()
 
     if not wayland and not display and IS_LINUX:
         uid = os.getuid() if hasattr(os, "getuid") else 1000
@@ -200,6 +201,7 @@ def detect_display_env() -> dict[str, str]:
         "session_type": session_type,
         "display": display,
         "wayland_display": wayland,
+        "desktop": desktop,
     }
 
 
@@ -630,13 +632,21 @@ def restrict_file_permissions(path: Path) -> bool:
         user = os.environ.get("USERNAME", "").strip()
         if not user:
             return False
-        proc = subprocess.run(
-            ["icacls", str(target), "/inheritance:r", "/grant:r", f"{user}:(F)"],
-            capture_output=True,
-            timeout=10,
-            creationflags=CREATE_NO_WINDOW,
-        )
-        return proc.returncode == 0
+        domain = os.environ.get("USERDOMAIN", "").strip()
+        candidates = [f"{domain}\\{user}", user] if domain else [user]
+        for principal in candidates:
+            try:
+                proc = subprocess.run(
+                    ["icacls", str(target), "/inheritance:r", "/grant:r", f"{principal}:(F)"],
+                    capture_output=True,
+                    timeout=10,
+                    creationflags=CREATE_NO_WINDOW,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return False
+            if proc.returncode == 0:
+                return True
+        return False
     try:
         os.chmod(target, 0o600)
         return True
@@ -1297,24 +1307,33 @@ def take_screenshot_pil(*, bbox: tuple[int, int, int, int] | None = None, all_sc
             return img.crop(bbox)
         return img
 
-    # Wayland: grim
+    # Wayland: KDE prefers spectacle; other compositors prefer grim
     if info["session_type"] == "wayland":
-        grim = shutil.which("grim")
-        if grim:
-            fd, tmp = tempfile.mkstemp(suffix=".png")
-            os.close(fd)
-            try:
-                cmd = [grim]
-                if bbox is not None:
-                    rx, ry, rr, rb = bbox
-                    cmd.extend(["-g", f"{rx},{ry} {max(1, rr - rx)}x{max(1, rb - ry)}"])
-                cmd.append(tmp)
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=env)
-                if proc.returncode == 0 and Path(tmp).exists():
-                    with PILImage.open(tmp) as im:
-                        return im.copy()
-            finally:
-                Path(tmp).unlink(missing_ok=True)
+        is_kde = "kde" in str(info.get("desktop") or env.get("XDG_CURRENT_DESKTOP") or "").lower()
+        wayland_order = ("spectacle", "grim") if is_kde else ("grim", "spectacle")
+        for backend in wayland_order:
+            binary = shutil.which(backend)
+            if not binary:
+                continue
+            with tempfile.TemporaryDirectory(prefix="gpa_shot_") as td:
+                tmp = str(Path(td) / "shot.png")
+                if backend == "grim":
+                    cmd = [binary]
+                    if bbox is not None:
+                        rx, ry, rr, rb = bbox
+                        cmd.extend(["-g", f"{rx},{ry} {max(1, rr - rx)}x{max(1, rb - ry)}"])
+                    cmd.append(tmp)
+                else:
+                    cmd = [binary, "-b", "-n", "-f", "-o", tmp]
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=env)
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                tmp_path = Path(tmp)
+                if proc.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
+                    with PILImage.open(tmp_path) as im:
+                        copied = im.copy()
+                    return copied if backend == "grim" else _maybe_crop(copied)
 
     # X11: scrot
     scrot = shutil.which("scrot")
@@ -1343,7 +1362,7 @@ def take_screenshot_pil(*, bbox: tuple[int, int, int, int] | None = None, all_sc
         img = pyautogui.screenshot()
         return _maybe_crop(img)
     except Exception as exc:
-        raise RuntimeError(f"Failed to capture Linux screenshot (tried grim/scrot/ImageGrab/pyautogui): {exc}") from exc
+        raise RuntimeError(f"Failed to capture Linux screenshot (tried grim/spectacle/scrot/ImageGrab/pyautogui): {exc}") from exc
 
 
 # ---------------------------------------------------------------------------
