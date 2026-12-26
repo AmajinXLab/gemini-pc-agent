@@ -7,7 +7,6 @@ Uses built-in .NET UIAutomationClient via PowerShell with CREATE_NO_WINDOW
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from typing import Any
 
@@ -79,13 +78,13 @@ foreach ($el in $all) {
     $name = ($c.Name + "").Trim()
     $aid = ($c.AutomationId + "").Trim()
     if (-not $name -and -not $aid) { continue }
-    $r = $c.BoundingRectangle
-    if ([double]::IsInfinity($r.Width) -or [double]::IsNaN($r.Width) -or $r.Width -le 1 -or $r.Height -le 1) { continue }
     $ctype = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
     if ($env:GEMINI_UIA_TYPE -and $ctype -ine $env:GEMINI_UIA_TYPE) { continue }
     if ($env:GEMINI_UIA_NAME -and
         $name.IndexOf($env:GEMINI_UIA_NAME, [StringComparison]::OrdinalIgnoreCase) -lt 0 -and
         $aid.IndexOf($env:GEMINI_UIA_NAME, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+    $r = $c.BoundingRectangle
+    if ([double]::IsInfinity($r.Width) -or [double]::IsNaN($r.Width) -or $r.Width -le 1 -or $r.Height -le 1) { continue }
     $cx = [int]($r.X + $r.Width / 2)
     $cy = [int]($r.Y + $r.Height / 2)
     [void]$items.Add([pscustomobject]@{
@@ -106,6 +105,10 @@ $out = [pscustomobject]@{
 }
 $out | ConvertTo-Json -Depth 4 -Compress
 """
+
+
+def _clean_filter(value: str | None) -> str:
+    return (value or "").replace("\x00", "").strip()
 
 
 def _query_ui_elements(
@@ -131,7 +134,10 @@ def _query_ui_elements(
         errors="replace",
         timeout=20,
         creationflags=CREATE_NO_WINDOW,
-        env={**os.environ, "GEMINI_UIA_NAME": name_filter.strip(), "GEMINI_UIA_TYPE": control_type.strip()},
+        env=pos.filter_subprocess_env({
+            "GEMINI_UIA_NAME": _clean_filter(name_filter),
+            "GEMINI_UIA_TYPE": _clean_filter(control_type),
+        }),
     )
     raw = (proc.stdout or "").strip()
     if not raw:
@@ -195,13 +201,17 @@ def register(mcp) -> None:
             control_type: Optional ControlType filter (e.g. 'Button', 'Edit', 'MenuItem', 'TabItem').
             double: Perform a double-click if true.
         """
+        name = _clean_filter(name)
+        if not name:
+            return "ERROR: A non-empty UI element name or AutomationId is required."
+        control_type = _clean_filter(control_type)
         data = _query_ui_elements(
             window_title=window_title, max_elements=200, name_filter=name, control_type=control_type,
         )
         if data.get("error"):
             return f"ERROR: {data['error']}"
-        needle = name.strip().lower()
-        ctype_low = control_type.strip().lower()
+        needle = name.lower()
+        ctype_low = control_type.lower()
         match = None
         for el in data.get("elements") or []:
             if ctype_low and str(el.get("type", "")).lower() != ctype_low:

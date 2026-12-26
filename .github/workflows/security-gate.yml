@@ -127,6 +127,7 @@ jobs:
           for suite in \
             tests/test_release_gate.py \
             tests/test_platform_os.py \
+            tests/test_uia.py \
             tests/test_tailscale_isolation.py \
             tests/test_process_supervisor.py \
             tests/test_powershell_backtick_guard.py \
