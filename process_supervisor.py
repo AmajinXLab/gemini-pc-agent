@@ -273,6 +273,7 @@ class _ManagedJob:
         env: dict[str, str],
         hard_timeout: int,
         log_path: Path,
+        temp_script_path: Path | None = None,
     ) -> None:
         self.job_id = job_id
         self.label = label
@@ -283,6 +284,7 @@ class _ManagedJob:
         self.env = env
         self.hard_timeout = int(hard_timeout)
         self.log_path = log_path
+        self.temp_script_path = temp_script_path
 
         self.lock = threading.RLock()
         self.io_lock = threading.Lock()
@@ -523,10 +525,15 @@ class ProcessSupervisor:
         job_id = f"job_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
         log_path = self.logs_dir / f"{job_id}.log"
 
+        temp_script_path: Path | None = None
         if pos.IS_WINDOWS and norm_sh == "powershell":
-            argv[-1] = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + argv[-1]
+            if pos.needs_powershell_script_file(command):
+                argv, temp_script_path = pos.prepare_windows_powershell_script(command, self.logs_dir, job_id)
+            else:
+                argv[-1] = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + argv[-1]
 
         proc_env = dict(env) if env is not None else pos.filter_subprocess_env()
+        proc_env.setdefault("PYTHONIOENCODING", "utf-8")
         job = _ManagedJob(
             job_id=job_id,
             label=label or command[:60],
@@ -537,15 +544,31 @@ class ProcessSupervisor:
             env=proc_env,
             hard_timeout=max(1, int(hard_timeout)),
             log_path=log_path,
+            temp_script_path=temp_script_path,
         )
 
         with self._lock:
             self._jobs[job_id] = job
             self._upsert_job_meta(job.meta_dict())
 
-        loop = self._ensure_loop()
-        asyncio.run_coroutine_threadsafe(self._run_managed_job(job), loop)
+        try:
+            loop = self._ensure_loop()
+            asyncio.run_coroutine_threadsafe(self._run_managed_job(job), loop)
+        except Exception:
+            self._cleanup_job_temp_script(job)
+            raise
         return job.meta_dict()
+
+    @staticmethod
+    def _cleanup_job_temp_script(job: _ManagedJob) -> None:
+        with job.lock:
+            script_path = job.temp_script_path
+            job.temp_script_path = None
+        if script_path is not None:
+            try:
+                Path(script_path).unlink(missing_ok=True)
+            except OSError:
+                pass
 
     async def _run_managed_job(self, job: _ManagedJob) -> None:
         assert self._sem is not None
@@ -558,6 +581,7 @@ class ProcessSupervisor:
                     job.finished_at = datetime.now().isoformat(timespec="seconds")
                     cancelled_meta = job._meta_dict_unlocked()
             if cancelled_meta is not None:
+                self._cleanup_job_temp_script(job)
                 self._upsert_job_meta(cancelled_meta)
                 job.notify_done()
                 return
@@ -595,6 +619,7 @@ class ProcessSupervisor:
                         pass
                 if win_job is not None:
                     win_job.close()
+                self._cleanup_job_temp_script(job)
                 self._upsert_job_meta(job.meta_dict())
                 job.notify_done()
                 return
@@ -691,6 +716,8 @@ class ProcessSupervisor:
 
                 if win_job is not None:
                     win_job.close()
+
+                self._cleanup_job_temp_script(job)
 
                 with job.lock:
                     job.task = None

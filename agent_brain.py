@@ -146,10 +146,9 @@ def apply_persona_preset(preset_id: str) -> dict[str, Any]:
 def build_mcp_instructions(max_chars: int = 6000) -> str:
     """Build dynamic FastMCP server instructions combining core guidance, AGENT_RULES.md, and memory.md."""
     base = (
-        "Control the user's PC. You can run shell commands, read/write files, "
-        "take screenshots to SEE the screen, and control mouse + keyboard. "
-        "Always take a screenshot before and after GUI actions so you can verify "
-        "what happened. Destructive tools require user confirmation."
+        "Control the user's PC via shell, files, screenshots, and desktop tools. "
+        "Use screenshots to verify GUI state unless overridden by AGENT_RULES.md below; "
+        "destructive tools may require user confirmation."
     )
     parts = [base]
 
@@ -174,7 +173,7 @@ def build_mcp_instructions(max_chars: int = 6000) -> str:
             if mem_text:
                 mem_budget = 1200
                 if len(mem_text) > mem_budget:
-                    mem_text = mem_text[:mem_budget].rstrip() + "\n... (truncated; read pc://memory/notes)"
+                    mem_text = mem_text[:mem_budget].rstrip() + "\n... (truncated; read pc://memory)"
                 parts.append(f"--- Persistent Memory ({mem_path.name}) ---\n{mem_text}")
 
     combined = "\n\n".join(parts)

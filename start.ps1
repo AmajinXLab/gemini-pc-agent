@@ -258,7 +258,7 @@ function Stop-ProcessesGracefully {
 
 function Stop-Agent {
     Write-Output "Stopping Gemini PC Agent..."
-    Stop-ProcessesGracefully -IncludeTunnel -VerboseOutput
+    Stop-ProcessesGracefully -IncludeTunnel:($Mode -eq "cloudflare") -VerboseOutput
 
     if ($Mode -eq "tailscale" -and (Test-Path $TailscaleExe) -and $PythonExe) {
         $tdOut = & $PythonExe (Join-Path $Root "tailscale_manager.py") --teardown --https-port $HttpsPort --target-port $Port --ts-bin $TailscaleExe 2>&1
@@ -471,7 +471,7 @@ if (Test-Path $VenvPython) {
 }
 
 # Stop previous instance ONLY after preflight & Tailscale checks succeed.
-Stop-ProcessesGracefully -IncludeTunnel:($Mode -ne "tailscale")
+Stop-ProcessesGracefully -IncludeTunnel:($Mode -eq "cloudflare")
 
 if ($Mode -eq "cloudflare") {
     foreach ($tunnelLogPath in @((Join-Path $Logs "tunnel.log"), (Join-Path $Logs "tunnel.err.log"))) {

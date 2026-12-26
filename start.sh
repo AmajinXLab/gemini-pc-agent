@@ -200,9 +200,11 @@ stop_processes() {
   while IFS= read -r line; do
     [[ -n "$line" ]] && pids+=("$line")
   done < <(pgrep -f "$ROOT/(watchdog|server|admin)\.py" 2>/dev/null || true)
-  while IFS= read -r line; do
-    [[ -n "$line" ]] && pids+=("$line")
-  done < <(pgrep -f "cloudflared tunnel.*(localhost|127\.0\.0\.1):$PORT" 2>/dev/null || true)
+  if [[ "$MODE" == "cloudflare" ]]; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && pids+=("$line")
+    done < <(pgrep -f "cloudflared tunnel.*(localhost|127\.0\.0\.1):$PORT" 2>/dev/null || true)
+  fi
 
   if [[ ${#pids[@]} -gt 0 ]]; then
     kill -TERM "${pids[@]}" 2>/dev/null || true
@@ -242,9 +244,20 @@ probe_http() {
   local url="$1"
   local timeout="${2:-2}"
   "$VENV_PY" -c '
-import sys, urllib.request
+import ipaddress, sys, urllib.request
+from urllib.parse import urlsplit
+url, timeout = sys.argv[1], float(sys.argv[2])
+host = (urlsplit(url).hostname or "").strip().lower()
+is_loopback = host == "localhost"
+if not is_loopback and host:
+    try:
+        is_loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        is_loopback = False
 try:
-    with urllib.request.urlopen(sys.argv[1], timeout=float(sys.argv[2])) as r:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if is_loopback else None
+    ctx = opener.open(url, timeout=timeout) if opener is not None else urllib.request.urlopen(url, timeout=timeout)
+    with ctx as r:
         print(r.read().decode("utf-8", "replace"))
         sys.exit(0 if r.status < 400 else 1)
 except Exception:

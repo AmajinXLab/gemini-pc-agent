@@ -153,10 +153,16 @@ _file_lock = threading.RLock()
 # ---------------------------------------------------------------------------
 
 
-def sanitize_log_detail(detail: str) -> str:
-    """Redact secrets and escape raw newlines before writing structured audit log entries."""
+MAX_AUDIT_DETAIL_CHARS = 600
+
+
+def sanitize_log_detail(detail: str, *, max_chars: int = MAX_AUDIT_DETAIL_CHARS) -> str:
+    """Redact secrets, escape raw newlines, and bound length before writing audit log entries."""
     cleaned = sanitize_output(str(detail or ""))
-    return cleaned.replace("\r", "\\r").replace("\n", "\\n")
+    escaped = cleaned.replace("\r", "\\r").replace("\n", "\\n")
+    if max_chars and len(escaped) > max_chars:
+        return escaped[:max_chars] + f"... [truncated {len(escaped) - max_chars} chars]"
+    return escaped
 
 
 def audit_log(action: str, detail: str) -> None:

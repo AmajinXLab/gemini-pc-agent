@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import ctypes
 import io
+import ipaddress
 import os
 import re
 import shutil
@@ -19,9 +20,12 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 IS_WINDOWS = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
@@ -285,6 +289,82 @@ def default_shell() -> str:
     if IS_WINDOWS:
         return "powershell"
     return "bash" if shutil.which("bash") else "sh"
+
+
+class _LoopbackOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects from loopback probes to non-loopback destinations."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_loopback_url(newurl):
+            raise urllib.error.URLError(f"Refused redirect from loopback URL to non-loopback target: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_LOOPBACK_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    _LoopbackOnlyRedirectHandler(),
+)
+PS_INLINE_MAX_CHARS = 1024
+
+
+def is_loopback_url(url: str) -> bool:
+    """Return True if URL targets loopback (localhost, 127.0.0.0/8, or ::1)."""
+    try:
+        host = (urlsplit(str(url or "")).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def urlopen_loopback_safe(url_or_req: str | urllib.request.Request, *, timeout: float = 3.0):
+    """Bypass HTTP(S)_PROXY env vars strictly for loopback URLs while preserving normal urlopen elsewhere."""
+    url = url_or_req.full_url if isinstance(url_or_req, urllib.request.Request) else str(url_or_req)
+    if is_loopback_url(url):
+        return _LOOPBACK_OPENER.open(url_or_req, timeout=float(timeout))
+    return urllib.request.urlopen(url_or_req, timeout=float(timeout))
+
+
+def needs_powershell_script_file(command: str, *, max_inline_chars: int = PS_INLINE_MAX_CHARS) -> bool:
+    """Return True when a PowerShell command is multi-line or too large for safe inline `-Command`."""
+    raw = str(command or "")
+    return ("\n" in raw) or ("\r" in raw) or (len(raw) > int(max_inline_chars))
+
+
+def prepare_windows_powershell_script(command: str, script_dir: Path, job_id: str) -> tuple[list[str], Path]:
+    """Write a UTF-8 BOM temporary `.ps1` script for Windows PowerShell and return `(argv, script_path)`."""
+    target_dir = Path(script_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", str(job_id or "job"))
+    script_path = target_dir / f".ps_{safe_id}.ps1"
+    body = (
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
+        "$OutputEncoding = [System.Text.Encoding]::UTF8\n"
+        + str(command or "")
+        + "\n"
+    )
+    with script_path.open("w", encoding="utf-8-sig", newline="\r\n") as fh:
+        fh.write(body)
+    try:
+        os.chmod(script_path, 0o600)
+    except OSError:
+        pass
+    argv = [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(script_path),
+    ]
+    return argv, script_path
 
 
 def build_shell_argv(command: str, shell: str | None = None) -> tuple[list[str], str]:

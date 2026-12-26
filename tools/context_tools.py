@@ -243,7 +243,11 @@ def _detect_runtime_environment() -> dict[str, Any]:
         f"Active execution host is {sys_name} ({platform.machine() or 'unknown'}); do not assume another OS.",
         "This repository is cross-platform (Windows + Linux); keep runtime actions aligned with the active execution host.",
     ]
-    if not pos.IS_WINDOWS:
+    if pos.IS_WINDOWS:
+        platform_notes.append(
+            "Windows PowerShell UTF-8 output and PYTHONIOENCODING=utf-8 are configured automatically for run_command/start_job; no manual encoding preamble is needed."
+        )
+    else:
         platform_notes.append(
             "Windows-only UI Automation tools (inspect_ui, click_element) are unavailable on non-Windows hosts."
         )

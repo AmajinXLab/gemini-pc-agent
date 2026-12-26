@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import ctypes
+import functools
 import hmac
 import ipaddress
 import json
@@ -40,6 +41,7 @@ import oauth_server
 import platform_os as pos
 import process_supervisor
 import security
+import tool_registry as tr
 
 pos.ensure_display_env()
 
@@ -57,7 +59,7 @@ import uvicorn
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
+from mcp.types import TextContent, ToolAnnotations
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -117,8 +119,50 @@ COMMAND_TIMEOUT_MAX = 900
 # MCP server
 # --------------------------------------------------------------------------
 
+_GUI_THREAD_LOCK = threading.RLock()
+
+
 class PolicyFastMCP(FastMCP):
     """FastMCP with hot-reloaded Fase 2 security guardrails and Fase 6B external MCP bridge."""
+
+    def add_tool(self, fn, *args, **kwargs):
+        # Let FastMCP build fn_metadata/inputSchema from the original signature first,
+        # then offload synchronous MCP invocations off the asyncio event loop thread
+        # without mutating tool_obj.fn or tool_obj.is_async (preserving direct sync calls).
+        # GUI-scoped tools are serialized via _GUI_THREAD_LOCK to prevent Xlib/clipboard races.
+        super().add_tool(fn, *args, **kwargs)
+        tool_name = kwargs.get("name") or (args[0] if args else None) or getattr(fn, "__name__", None)
+        tool_obj = self._tool_manager._tools.get(tool_name) if tool_name else None
+        if tool_obj is not None and not tool_obj.is_async:
+            orig_meta = tool_obj.fn_metadata
+            orig_call = orig_meta.call_fn_with_arg_validation
+            bound_name = str(tool_obj.name)
+
+            async def _call_offloaded(
+                target_fn,
+                fn_is_async: bool,
+                arguments_to_validate: dict[str, Any],
+                arguments_to_pass_directly: dict[str, Any] | None,
+            ):
+                if fn_is_async:
+                    return await orig_call(
+                        target_fn, fn_is_async, arguments_to_validate, arguments_to_pass_directly
+                    )
+                pre = orig_meta.pre_parse_json(arguments_to_validate)
+                model = orig_meta.arg_model.model_validate(pre)
+                call_kwargs = model.model_dump_one_level()
+                call_kwargs |= arguments_to_pass_directly or {}
+                spec = tr.ToolRegistry.get(bound_name)
+                if spec is not None and spec.scope_kind == tr.ScopeKind.GUI:
+                    def _run_gui_serialized():
+                        with _GUI_THREAD_LOCK:
+                            return target_fn(**call_kwargs)
+                    return await anyio.to_thread.run_sync(_run_gui_serialized)
+                return await anyio.to_thread.run_sync(
+                    functools.partial(target_fn, **call_kwargs)
+                )
+
+            object.__setattr__(orig_meta, "call_fn_with_arg_validation", _call_offloaded)
 
     async def list_tools(self):
         tools = list(await super().list_tools())
@@ -234,18 +278,34 @@ class PolicyFastMCP(FastMCP):
             )
 
         # 7. Forward external MCP tools (F-603)
-        if _mcp_bridge.parse_external_tool_name(name) is not None:
-            ok_ext, reason_ext = security.check_external_tool_arguments(name, args, config_data=_cfg)
-            if not ok_ext:
-                raise ToolError(reason_ext)
-            try:
-                result = await _mcp_bridge.call_external_tool(name, args)
-                return _shape_tool_result(name, result)
-            except Exception as exc:
-                raise ToolError(f"ERROR (external MCP '{name}'): {exc}") from exc
+        call_started = time.monotonic()
+        log_ro = bool((_cfg.get("security") or {}).get("log_read_only_tools", False))
+        ro_spec = tr.ToolRegistry.get(name) if log_ro else None
+        should_log_ro = ro_spec is not None and ro_spec.risk_tier == tr.RiskTier.READ_ONLY
 
-        result = await super().call_tool(name, arguments)
-        return _shape_tool_result(name, result)
+        try:
+            if _mcp_bridge.parse_external_tool_name(name) is not None:
+                ok_ext, reason_ext = security.check_external_tool_arguments(name, args, config_data=_cfg)
+                if not ok_ext:
+                    raise ToolError(reason_ext)
+                try:
+                    result = await _mcp_bridge.call_external_tool(name, args)
+                    shaped = _shape_tool_result(name, result)
+                except Exception as exc:
+                    raise ToolError(f"ERROR (external MCP '{name}'): {exc}") from exc
+            else:
+                result = await super().call_tool(name, arguments)
+                shaped = _shape_tool_result(name, result)
+        except Exception:
+            if should_log_ro:
+                dur_ms = int(round((time.monotonic() - call_started) * 1000))
+                security.audit_log(f"ro:{name}", f"status=error duration_ms={dur_ms}")
+            raise
+
+        if should_log_ro:
+            dur_ms = int(round((time.monotonic() - call_started) * 1000))
+            security.audit_log(f"ro:{name}", f"status=ok duration_ms={dur_ms}")
+        return shaped
 
 
 _SRV_CFG = cfg.load().get("server", {})
@@ -628,11 +688,13 @@ async def run_command(
 
     c = cfg.load()
     try:
-        soft_timeout = max(1, min(int((c.get("server") or {}).get("sync_command_soft_timeout", 12)), 60))
+        soft_timeout = max(1, min(int((c.get("server") or {}).get("sync_command_soft_timeout", 8)), 60))
     except (TypeError, ValueError):
-        soft_timeout = 12
+        soft_timeout = 8
 
-    _log("run_command", f"shell={shell or pos.default_shell()} cwd={workdir} cmd={command!r}")
+    t0 = time.monotonic()
+    eff_shell = shell or pos.default_shell()
+    cmd_preview = command[:200]
     sup = process_supervisor.get_supervisor()
     try:
         meta = sup.start_job(
@@ -644,16 +706,25 @@ async def run_command(
             check_security=True,
         )
     except Exception as exc:
+        dur_ms = int(round((time.monotonic() - t0) * 1000))
+        _log("run_command", f"status=launch_error duration_ms={dur_ms} shell={eff_shell} cwd={workdir} cmd={cmd_preview!r}")
         return f"ERROR: failed to launch command: {exc}"
 
     job_id = meta["id"]
     wait_window = float(soft_timeout) if timeout > soft_timeout else float(timeout + 3)
     snap = await sup.wait_job_async(job_id, timeout=wait_window)
+    dur_ms = int(round((time.monotonic() - t0) * 1000))
     if not snap:
+        _log("run_command", f"status=missing_snapshot job_id={job_id} duration_ms={dur_ms} shell={eff_shell} cwd={workdir} cmd={cmd_preview!r}")
         return f"ERROR: job snapshot missing for {job_id}"
 
     status = snap.get("status", "unknown")
     if status in process_supervisor.TERMINAL_STATES:
+        exit_code = snap.get("exit_code")
+        _log(
+            "run_command",
+            f"status={status} exit_code={exit_code} duration_ms={dur_ms} job_id={job_id} shell={eff_shell} cwd={workdir} cmd={cmd_preview!r}",
+        )
         if status == "timed_out":
             return (
                 f"TIMEOUT after {timeout}s (process tree killed)\n"
@@ -662,12 +733,16 @@ async def run_command(
                 f"--- stderr ---\n{_clip(snap.get('stderr', ''))}"
             )
         return (
-            f"exit_code: {snap.get('exit_code')}\n"
+            f"exit_code: {exit_code}\n"
             f"elapsed: {float(snap.get('elapsed', 0.0)):.2f}s\n"
             f"--- stdout ---\n{_clip(snap.get('stdout', ''))}\n"
             f"--- stderr ---\n{_clip(snap.get('stderr', ''))}"
         )
 
+    _log(
+        "run_command",
+        f"status=background duration_ms={dur_ms} job_id={job_id} shell={eff_shell} cwd={workdir} cmd={cmd_preview!r}",
+    )
     partial = snap.get("output_tail") or ""
     return (
         f"RUNNING_IN_BACKGROUND (soft timeout {soft_timeout}s reached; hard timeout {timeout}s)\n"
@@ -1042,7 +1117,7 @@ def take_screenshot(
     img_format: Literal["png", "jpeg"] = "png",
     quality: int = 80,
     max_width: int = 0,
-) -> Image:
+) -> list[Any]:
     """Capture the screen (full, specific monitor, window, or region) with optional coordinate grid and JPEG compression.
 
     Args:
@@ -1109,7 +1184,12 @@ def take_screenshot(
         img.convert("RGB").save(out, format="JPEG", quality=max(30, min(int(quality), 95)))
     else:
         img.save(out, format="PNG")
-    return Image(path=str(out), format=fmt)
+    try:
+        size_bytes = out.stat().st_size
+    except OSError:
+        size_bytes = 0
+    meta_text = f"OK: screenshot saved to {out} ({img.width}x{img.height}, {fmt}, {size_bytes} bytes)"
+    return [Image(path=str(out), format=fmt), TextContent(type="text", text=meta_text)]
 
 
 @mcp.tool(annotations=RO, structured_output=False)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Literal
 
@@ -43,22 +44,40 @@ def _screen_size() -> tuple[int, int]:
 
 def register(mcp) -> None:
     @mcp.tool(annotations=RO, structured_output=False)
-    def wait_for_window(title_filter: str, timeout: int = 15) -> str:
-        """Wait until a window whose title contains `title_filter` appears (avoids polling screenshots)."""
-        timeout = max(1, min(int(timeout), 120))
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            win = _find_window(title_filter)
+    async def wait_for_window(title_filter: str, timeout: int = 12) -> str:
+        """Wait until a window whose title contains `title_filter` appears (avoids polling screenshots).
+
+        Capped at 12s per call to stay safely under client MCP timeouts.
+        """
+        req_timeout = max(1, int(timeout))
+        eff_timeout = min(req_timeout, 12)
+        deadline = time.monotonic() + eff_timeout
+        while time.monotonic() < deadline:
+            win = await asyncio.to_thread(_find_window, title_filter)
             if win is not None:
                 return f"OK: window appeared: {win['title']!r} (pos={win['left']},{win['top']} size={win['width']}x{win['height']})"
-            time.sleep(0.4)
-        return f"TIMEOUT: no window matching {title_filter!r} appeared within {timeout}s"
+            await asyncio.sleep(0.4)
+        suffix = (
+            " (capped at 12s per call to avoid client MCP timeout; call wait_for_window again to keep waiting)"
+            if req_timeout > eff_timeout
+            else ""
+        )
+        return f"TIMEOUT: no window matching {title_filter!r} appeared within {eff_timeout}s{suffix}"
 
     @mcp.tool(annotations=RO, structured_output=False)
-    def sleep_seconds(seconds: float = 1.0) -> str:
-        """Pause execution for a controlled duration (0.1 to 30 seconds) to let UI transitions finish."""
-        dur = max(0.1, min(float(seconds), 30.0))
-        time.sleep(dur)
+    async def sleep_seconds(seconds: float = 1.0) -> str:
+        """Pause execution for a controlled duration (0.1 to 10 seconds) to let UI transitions finish.
+
+        Capped at 10s per call to stay safely under client MCP timeouts.
+        """
+        req_dur = max(0.1, float(seconds))
+        dur = min(req_dur, 10.0)
+        await asyncio.sleep(dur)
+        if req_dur > 10.0:
+            return (
+                f"OK: slept {dur:.2f}s (capped at 10s per call to avoid client MCP timeout; "
+                "call again if more wait is needed)"
+            )
         return f"OK: slept {dur:.2f}s"
 
     @mcp.tool(annotations=RW, structured_output=False)

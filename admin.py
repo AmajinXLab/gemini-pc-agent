@@ -269,7 +269,7 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 def _probe_url(url: str, timeout: float = 2.5) -> dict[str, Any]:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with pos.urlopen_loopback_safe(url, timeout=timeout) as resp:
             return {"ok": resp.status == 200, "data": json.loads(resp.read().decode("utf-8"))}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

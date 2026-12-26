@@ -156,7 +156,7 @@ def _default_tcp_probe(host: str, port: int, timeout: float = 1.5) -> bool:
 def _default_http_probe(url: str, timeout: float = 2.5) -> dict[str, Any]:
     req = urllib.request.Request(url, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with pos.urlopen_loopback_safe(req, timeout=timeout) as resp:
             body = resp.read(4096).decode("utf-8", errors="replace")
             return {"ok": resp.status < 400, "status": int(resp.status), "body": body, "error": ""}
     except urllib.error.HTTPError as exc:

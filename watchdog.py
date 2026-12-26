@@ -287,11 +287,11 @@ def port_alive(port: int) -> bool:
         return False
 
 
-def http_health_alive(port: int, timeout: float = 3.0) -> bool:
-    """Return True iff local MCP /health responds HTTP 200 with status=='ok'."""
+def http_health_alive(port: int, timeout: float = 5.0) -> bool:
+    """Return True iff local MCP /health responds HTTP 200 with status=='ok' (bypasses system proxy)."""
     url = f"http://127.0.0.1:{int(port)}/health"
     try:
-        with urllib.request.urlopen(url, timeout=float(timeout)) as resp:
+        with pos.urlopen_loopback_safe(url, timeout=float(timeout)) as resp:
             if getattr(resp, "status", None) != 200:
                 return False
             data = json.loads(resp.read().decode("utf-8", errors="replace"))

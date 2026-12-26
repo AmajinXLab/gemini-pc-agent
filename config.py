@@ -58,7 +58,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "compact_output_chars": 8000,
         "stateless_http": True,
         "keep_alive_timeout": 120,
-        "sync_command_soft_timeout": 12,
+        "sync_command_soft_timeout": 8,
         "max_concurrent_jobs": 8,
         "max_job_log_bytes": 5242880,
         "max_write_bytes": 10485760,
@@ -103,6 +103,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
         "require_approval": True,           # approval required for mutating tools
         "approval_timeout_seconds": 8,      # Phase 0: 8-second cap
+        "log_read_only_tools": False,       # opt-in telemetry for read-only MCP calls
         "undo_enabled": True,
         "undo_max_snapshots": 20,
         "access_scope": {
@@ -183,9 +184,9 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
     admin["port"] = admin_port
 
     try:
-        soft_t = int(server.get("sync_command_soft_timeout", 12))
+        soft_t = int(server.get("sync_command_soft_timeout", 8))
     except (TypeError, ValueError):
-        soft_t = 12
+        soft_t = 8
     server["sync_command_soft_timeout"] = max(1, min(soft_t, 60))
 
     try:
@@ -287,7 +288,9 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
     else:
         auth["oauth_allowed_redirect_hosts"] = []
 
-    scope = cfg.setdefault("security", {}).setdefault("access_scope", {})
+    sec_cfg = cfg.setdefault("security", {})
+    sec_cfg["log_read_only_tools"] = bool(sec_cfg.get("log_read_only_tools", False))
+    scope = sec_cfg.setdefault("access_scope", {})
     mode = scope.get("mode")
     if mode not in ("full", "project", "app", "combined"):
         # Fail-closed: invalid mode defaults to most restrictive (project)

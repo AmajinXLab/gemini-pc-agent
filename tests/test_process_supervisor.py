@@ -316,7 +316,7 @@ def _run_scheduler_integration_checks(td: Path) -> None:
 
 def _run_config_checks() -> None:
     base = copy.deepcopy(cfg.DEFAULT_CONFIG)
-    check("CFG: default sync_command_soft_timeout == 12", base["server"]["sync_command_soft_timeout"] == 12)
+    check("CFG: default sync_command_soft_timeout == 8", base["server"]["sync_command_soft_timeout"] == 8)
     check("CFG: default max_concurrent_jobs == 8", base["server"]["max_concurrent_jobs"] == 8)
     check("CFG: default max_job_log_bytes == 5242880", base["server"]["max_job_log_bytes"] == 5242880)
 
