@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.9.0] — 2026-12-27
+
 ### Windows UI Automation Pre-Limit Filtering (`#19`, PR `#22`, `2026-12-27`)
 - `tools/uia.py`, `tests/test_uia.py`, `.github/workflows/security-gate.yml` (via PR `#22` by `@sep-zxy`): filtered Windows UI Automation controls by `name_filter` and `control_type` via `pos.filter_subprocess_env()` (`GEMINI_UIA_NAME`, `GEMINI_UIA_TYPE`) ahead of `$c.BoundingRectangle` and the result cap so matching controls past node 200 are discovered without leaking parent secrets, sanitized filter inputs via `_clean_filter()`, rejected empty cleaned click names before running PowerShell, and added standalone `unittest` regression suite `tests/test_uia.py` wired into CI.
 
@@ -28,7 +30,7 @@
 - `watchdog.py`, `tests/_isolated_harness.py`: added cross-platform non-blocking single-instance OS file lock (`logs/watchdog.lock` via `fcntl.flock` on POSIX / `msvcrt.locking` on Windows; exits `0` cleanly when another watchdog holds the lock) and bounded exponential rapid-crash backoff (`compute_crash_backoff()`, capped at `30s`) to eliminate dual-watchdog `Errno 98` crash loops.
 - `web/index.html`, `web/i18n.js`, `web/app.js`, `tests/test_restart_resilience.py`: added a dedicated **Restart MCP** (`data-ctrl="restart_mcp"`) button across all 5 locales, handled non-OK and connection-drop responses cleanly in `runControl()`, and added isolated tests `R7`–`R9` covering lock contention, crash backoff, systemd routing, and UI wiring.
 
-### External MCP Hardening (`v1.9.0` prep, `2026-12-22`)
+### External MCP Hardening (`2026-12-22`)
 - `tool_registry.py`, `tools/mcp_bridge.py`: reconciled external MCP tools on re-discovery (pruning removed tools), preserved `annotations.readOnlyHint` strictly as informational metadata (`read_only_hint`) while keeping `risk_tier=RiskTier.MUTATING` and `mutates_state=True`, and fixed `set_external_server_enabled()` overwriting `read_only_hint`. Fixed `call_external_tool()` defaulting missing `enabled` to `True` instead of `False`, reconciled stale disabled servers inside `list_external_tools()`, and added `invalidate_cache()` plus `shutdown_bridge()` cleanup for in-flight bridge tasks and registry state.
 - `tools/mcp_bridge.py`, `admin.py`: saved `mcp_servers.json` atomically with POSIX `0600` mode, redacted `headers`/`env` secrets in `GET/POST /api/mcp-servers` and toggle responses (preserving stored secrets via `merge_redacted_secrets()` when `[REDACTED]` is submitted), rejected shell interpreters and CR/LF/NUL control chars for `stdio` servers, and added SSRF/cloud-metadata URL & DNS validation (`validate_remote_url()`, allowing loopback by default and non-loopback RFC1918 only with `allow_private_network=True`). Unregistered external tools and invalidated cache on server disable/delete.
 - `security.py`, `server.py`: enforced fail-closed `ScopeKind.EXTERNAL` access-scope rules in `check_access_scope()` (blocking external command/execution tools in `project`/`app`/`combined` modes and confining path-like arguments to `allowed_projects`), enforced `check_external_tool_arguments()` even in `full` scope (blocking `HARD_PROTECTED_FILENAMES`, `.git`, and path denylist), denied disabled external servers in `effective_policy()` even with stale `allow` overrides, and wired `shutdown_bridge()` into `server.build_app()` lifespan cleanup.

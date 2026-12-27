@@ -232,3 +232,4 @@
   - Approved and squash-merged **PR `#22`** (`b38ceea`), automatically closing **Issue `#19`** as `COMPLETED`.
   - Rebased local `main` onto `origin/main` (`3dc9194`), ran `py_compile`, `release_gate.py` (`RELEASE_GATE=PASS`, `63` Python files), and `tests/test_uia.py -v` (`Ran 5 tests in 0.004s — OK`).
   - Updated `CHANGELOG.md`, `docs/CURRENT-STATE.md`, `docs/NEXT-ACTIONS.md`, and Shared Memory vault (`1` open issue left: `#21`). Live services untouched.
+  - **Release `v1.9.0`:** Bumped `VERSION` to `1.9.0`, promoted `## [Unreleased]` to `## [1.9.0] — 2026-12-27` in `CHANGELOG.md`, validated `release_gate.py --tag v1.9.0`, tagged `v1.9.0` (`v1.9.0 - Gemini Agent`), pushed `main` + `v1.9.0`, and triggered `Release Assets` publication (live services untouched).
