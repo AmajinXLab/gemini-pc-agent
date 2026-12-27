@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Windows UI Automation Pre-Limit Filtering (`#19`, PR `#22`, `2026-12-27`)
+- `tools/uia.py`, `tests/test_uia.py`, `.github/workflows/security-gate.yml` (via PR `#22` by `@sep-zxy`): filtered Windows UI Automation controls by `name_filter` and `control_type` via `pos.filter_subprocess_env()` (`GEMINI_UIA_NAME`, `GEMINI_UIA_TYPE`) ahead of `$c.BoundingRectangle` and the result cap so matching controls past node 200 are discovered without leaking parent secrets, sanitized filter inputs via `_clean_filter()`, rejected empty cleaned click names before running PowerShell, and added standalone `unittest` regression suite `tests/test_uia.py` wired into CI.
+
 ### Windows ACL Parity & Linux KDE Wayland `spectacle` Screenshot Backend (`2026-12-26`)
 - `platform_os.py`, `security.py`, `watchdog.py`, `start.ps1`, `new-token.ps1`: hardened Windows owner-only ACL enforcement (`USERDOMAIN\USERNAME` with fallback to `USERNAME`, error-guarded `icacls`), cleared stale explicit ACEs before applying rules in `new-token.ps1`, applied `restrict_file_permissions()` inside `security._write_json_atomic(..., mode=0o600)` and `watchdog._atomic_write_text(..., mode=0o600)` on Windows, and added `Restrict-SensitiveFileAcl` in `start.ps1` for `logs/runtime.json` and `public-url.txt`.
 - `doctor.py`: expanded `_default_perm_checker()` Windows broad-principal checks to flag `NT AUTHORITY\Authenticated Users` / `Authenticated Users` and expanded `_check_security()` to audit `oauth-password.txt`, `oauth_store.json`, `mcp_servers.json`, `public-url.txt`, `logs/runtime.json`, and `logs/task-integrity.key` when present.
