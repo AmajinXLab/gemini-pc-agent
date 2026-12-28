@@ -52,11 +52,20 @@ def register(mcp) -> None:
         req_timeout = max(1, int(timeout))
         eff_timeout = min(req_timeout, 12)
         deadline = time.monotonic() + eff_timeout
-        while time.monotonic() < deadline:
-            win = await asyncio.to_thread(_find_window, title_filter)
-            if win is not None:
-                return f"OK: window appeared: {win['title']!r} (pos={win['left']},{win['top']} size={win['width']}x{win['height']})"
-            await asyncio.sleep(0.4)
+        budget = asyncio.timeout(eff_timeout)
+        try:
+            async with budget:
+                while time.monotonic() < deadline:
+                    win = await asyncio.to_thread(_find_window, title_filter)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    if win is not None:
+                        return f"OK: window appeared: {win['title']!r} (pos={win['left']},{win['top']} size={win['width']}x{win['height']})"
+                    await asyncio.sleep(min(0.4, remaining))
+        except TimeoutError:
+            if not budget.expired():
+                raise
         suffix = (
             " (capped at 12s per call to avoid client MCP timeout; call wait_for_window again to keep waiting)"
             if req_timeout > eff_timeout
