@@ -156,6 +156,52 @@ async def test_t1_nonblocking_and_caps(env: dict) -> None:
             f"elapsed={tick_now[0]:.2f} text={wf_txt}",
         )
 
+    # A single enumeration can outlast the deadline, even if it eventually finds a match.
+    loop = asyncio.get_running_loop()
+
+    async def check_slow_probe(cancel: bool) -> None:
+        started = asyncio.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        def slow_probe(title: str) -> dict:
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=3)
+            finished.set()
+            return {"title": title, "left": 0, "top": 0, "width": 1, "height": 1}
+
+        with mock.patch.object(window_ext, "_find_window", slow_probe):
+            task = asyncio.create_task(wf_fn("Late", timeout=1))
+            try:
+                async with asyncio.timeout(5):
+                    await started.wait()
+                    if cancel:
+                        task.cancel()
+                    (result,) = await asyncio.gather(task, return_exceptions=True)
+                    check("T1: window wait ends before the probe returns", not finished.is_set())
+            finally:
+                release.set()
+        if cancel:
+            check("T1: window wait propagates cancellation", task.cancelled(), str(result))
+        else:
+            check(
+                "T1: a slow window probe cannot return a late match",
+                isinstance(result, str) and result.startswith("TIMEOUT:") and "within 1s" in result,
+                str(result),
+            )
+
+    await check_slow_probe(cancel=False)
+    await check_slow_probe(cancel=True)
+
+    probe_error = TimeoutError("window enumeration failed")
+    with mock.patch.object(window_ext, "_find_window", side_effect=probe_error):
+        (result,) = await asyncio.gather(wf_fn("Missing", timeout=1), return_exceptions=True)
+    check(
+        "T1: window probe errors propagate unchanged",
+        type(result) is TimeoutError and result.args == probe_error.args,
+        str(result),
+    )
+
 
 def test_t2_loopback_proxy_bypass() -> None:
     check("T2: is_loopback_url identifies localhost/127.0.0.1/::1", all(
